@@ -1,0 +1,66 @@
+# BOM 可制造性体检仪：下单前一键检查，问题先预览再改
+
+嘉立创EDA「AI驱动硬件开发工具生态热身赛」工具生态赛道参赛作品。
+
+硬件工程师在嘉立创EDA完成设计、下单 PCB/SMT 前，BOM 经常出现器件缺货、
+封装与焊盘不匹配、SMT 贴片库无此器件、位号重复或遗漏、数量与贴片清单
+不一致等问题，往往到下单或生产环节才发现，导致退单、改版和延期。
+
+本工具解析嘉立创EDA导出的 BOM，逐项检查并生成分级（阻断/警告/提示）报告，
+每条问题给出位号定位与修复建议。库存与 SMT 可贴性基于用户导入的立创
+库存/贴片表比对（EDA 客户端无实时库存接口），未提供导入表时明确提示
+该项未检查，不编造数据。
+
+#嘉立创EDA AI生态热身赛
+
+## 安装
+
+零依赖，仅需 Python 3.8+ 标准库：
+
+```bash
+git clone https://github.com/WXY0824/bom-manufacturability-checker.git
+cd bom-manufacturability-checker
+```
+
+## 运行
+
+```bash
+# 基本检查（库存/SMT 未提供导入表时会提示未检查）
+python3 bom_check.py 你的BOM.csv
+
+# 带导入库存表与贴片表比对（CSV，含供应商编号、库存、贴片列）
+python3 bom_check.py 你的BOM.csv --stock stock.csv --smt smt.csv
+```
+
+说明：嘉立创EDA导出的 BOM 扩展名常为 `.csv`，内容实际多为制表符分隔，
+工具自动识别制表符/逗号/分号与中英文列名。存在「阻断」问题时退出码为 1，
+无阻断为 0，可接入 CI。
+
+## 检查项（v0.1）
+
+1. 位号重复（阻断）、位号格式异常（警告）、位号序号空缺（提示）
+2. 数量一致性：Quantity 与位号个数不一致（阻断）
+3. 关键参数缺失：无供应商编号/值/制造商料号（警告）
+4. 封装缺失（阻断）、封装名称异常、同料号封装不一致（警告）
+5. 库存状态：基于导入库存表，缺货/库存不足（阻断）、编号不在表中（警告）
+6. SMT 可贴性：基于导入贴片表标记不可贴（阻断）
+
+## 测试案例
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+| 案例 | 命令 | 预期结果 |
+|---|---|---|
+| 正常工程 | `python3 bom_check.py examples/normal.csv --stock examples/stock.csv --smt examples/stock.csv` | 阻断/警告/提示均为 0，退出码 0 |
+| 缺货与无编号 | `python3 bom_check.py examples/out-of-stock.csv --stock examples/stock.csv` | 阻断 2（缺货、数量不一致），警告 2（LED1 无供应商编号、关键参数缺失），退出码 1 |
+| 封装问题 | `python3 bom_check.py examples/footprint-problem.csv` | 阻断 2（封装缺失、位号重复），警告 2，提示含 R2 序号空缺，退出码 1 |
+| 真实样本 | `python3 bom_check.py examples/practice-555-bom.csv` | 嘉立创EDA CLI 真实导出的 555 呼吸灯练习 BOM（8 行），无阻断，警告 1（LED1 无供应商编号），退出码 0 |
+
+## 路线图
+
+- [x] v0.1 BOM 解析与 6 类检查、分级报告、导入表比对
+- [ ] 通过嘉立创EDA CLI 直接读取 .eprj3 工程并导出 BOM
+- [ ] 可自动修复问题先生成变更预览清单，用户勾选确认后才写入，支持回滚
+- [ ] 目标验收表、演示视频

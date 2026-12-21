@@ -1,0 +1,4 @@
+Quantity,Designator,Footprint,Value,Manufacturer Part,Supplier Part
+1,U1,SOP-8,NE555,NE555DR,C7593
+1,LED1,LED_0603,,,
+3,"R1,R2",R0603,10k,RC0603FR-0710KL,C25804
