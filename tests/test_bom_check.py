@@ -1,4 +1,5 @@
 import os
+import tempfile
 import sys
 import unittest
 
@@ -55,6 +56,29 @@ class TestBomCheck(unittest.TestCase):
                                   "--smt", os.path.join(EX, "stock.csv")]), 0)
         self.assertEqual(bc.main([os.path.join(EX, "out-of-stock.csv"),
                                   "--stock", os.path.join(EX, "stock.csv")]), 1)
+
+    def test_fix_preview_and_apply(self):
+        src = os.path.join(EX, "out-of-stock.csv")
+        before = open(src, encoding="utf-8").read()
+        headers, rows, delim = bc.read_bom_raw(src)
+        fixes = bc.propose_fixes(headers, rows)
+        self.assertEqual(len(fixes), 1)
+        self.assertEqual((fixes[0]["old"], fixes[0]["new"]), ("3", "2"))
+        # 预览不写文件；apply 写副本且原文件不变
+        self.assertEqual(bc.main([src, "--preview-fixes"]), 0)
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "fixed.csv")
+            self.assertEqual(bc.main([src, "--apply-fixes", out]), 0)
+            fixed_rows, _ = bc.sniff_rows(bc.read_text(out))
+            msgs = " ".join(i.msg for i in bc.check(fixed_rows))
+            self.assertNotIn("数量不一致", msgs)
+            # 输出与原文件相同必须拒绝覆盖
+            self.assertEqual(bc.main([src, "--apply-fixes", src]), 2)
+        self.assertEqual(open(src, encoding="utf-8").read(), before)
+
+    def test_no_fixable_issues(self):
+        headers, rows, _ = bc.read_bom_raw(os.path.join(EX, "normal.csv"))
+        self.assertEqual(bc.propose_fixes(headers, rows), [])
 
 
 if __name__ == "__main__":

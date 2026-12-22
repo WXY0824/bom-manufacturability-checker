@@ -30,6 +30,12 @@ python3 bom_check.py 你的BOM.csv
 
 # 带导入库存表与贴片表比对（CSV，含供应商编号、库存、贴片列）
 python3 bom_check.py 你的BOM.csv --stock stock.csv --smt smt.csv
+
+# 变更预览：只列出可自动修复的变更（目前为数量与位号个数不一致），不写文件
+python3 bom_check.py 你的BOM.csv --preview-fixes
+
+# 确认预览后写出修正副本（原文件不修改，回滚即弃用副本）
+python3 bom_check.py 你的BOM.csv --apply-fixes 修正后BOM.csv
 ```
 
 说明：嘉立创EDA导出的 BOM 扩展名常为 `.csv`，内容实际多为制表符分隔，
@@ -62,5 +68,5 @@ python3 -m unittest discover -s tests -v
 
 - [x] v0.1 BOM 解析与 6 类检查、分级报告、导入表比对
 - [ ] 通过嘉立创EDA CLI 直接读取 .eprj3 工程并导出 BOM
-- [ ] 可自动修复问题先生成变更预览清单，用户勾选确认后才写入，支持回滚
+- [x] 可自动修复问题先生成变更预览清单，确认后写出修正副本（原文件不动，回滚即弃用副本）；勾选子集与更多可修类型待补
 - [ ] 目标验收表、演示视频

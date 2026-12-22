@@ -34,7 +34,8 @@ PLACEHOLDERS = {"", "?", "unknown", "tbd", "none", "null", "n/a", "na", "-", "�
 
 
 def read_text(path):
-    raw = open(path, "rb").read()
+    with open(path, "rb") as f:
+        raw = f.read()
     for enc in ("utf-8-sig", "utf-8", "gb18030"):
         try:
             return raw.decode(enc)
@@ -212,13 +213,104 @@ def report(issues, bom_name, row_count):
     return "\n".join(lines)
 
 
+def read_bom_raw(path):
+    """读取 BOM 并保留原始列名/顺序/分隔符，供变更预览与写出修正副本。"""
+    text = read_text(path)
+    first = next((ln for ln in text.splitlines() if ln.strip()), "")
+    delim = max(("\t", ",", ";"), key=first.count)
+    reader = csv.DictReader(io.StringIO(text), delimiter=delim)
+    headers = reader.fieldnames or []
+    rows = [r for r in reader
+            if r and any((v or "").strip() for v in r.values())]
+    return headers, rows, delim
+
+
+def _header_for(headers, field):
+    for h in headers:
+        if (h or "").strip().lower() in ALIASES[field]:
+            return h
+    return None
+
+
+def propose_fixes(headers, rows):
+    """生成可自动修复的变更预览（目前仅数量与位号个数不一致）。
+
+    只生成清单、不写文件；每条含行号、位号、字段、旧值、新值与原因，
+    供用户勾选确认。无法确定正确值的问题（缺封装、缺编号等）不自动修。
+    """
+    qty_h = _header_for(headers, "quantity")
+    des_h = _header_for(headers, "designator")
+    fixes = []
+    if not qty_h or not des_h:
+        return fixes
+    for i, row in enumerate(rows, start=1):
+        des = split_designators(row.get(des_h) or "")
+        raw = (row.get(qty_h) or "").strip()
+        try:
+            qty = int(float(raw)) if raw else None
+        except ValueError:
+            qty = None
+        if des and qty is not None and qty != len(des):
+            fixes.append({
+                "row": i,
+                "designator": row.get(des_h) or "",
+                "field": qty_h,
+                "old": raw,
+                "new": str(len(des)),
+                "reason": f"数量不一致：Quantity={qty}，但位号有 {len(des)} 个",
+            })
+    return fixes
+
+
+def format_fix_preview(fixes):
+    if not fixes:
+        return "变更预览：没有可自动修复的问题（其余问题需在嘉立创EDA中手动修改）"
+    lines = [f"变更预览：共 {len(fixes)} 条可自动修复（尚未写入任何文件）"]
+    for n, f in enumerate(fixes, start=1):
+        lines.append(f"  [{n}] 第{f['row']}行 {f['designator']}："
+                     f"{f['field']} {f['old']} -> {f['new']}（{f['reason']}）")
+    lines.append("确认无误后加 --apply-fixes <输出文件> 写出修正副本；原文件不修改。")
+    return "\n".join(lines)
+
+
+def apply_fixes(headers, rows, delim, fixes, out_path):
+    """把已确认的变更写到新文件（原文件不动，回滚即弃用副本）。返回写入条数。"""
+    by_row = {f["row"]: f for f in fixes}
+    with open(out_path, "w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=headers, delimiter=delim)
+        writer.writeheader()
+        for i, row in enumerate(rows, start=1):
+            out = {h: (row.get(h) or "") for h in headers}
+            if i in by_row:
+                out[by_row[i]["field"]] = by_row[i]["new"]
+            writer.writerow(out)
+    return len(fixes)
+
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="BOM 可制造性体检仪：下单前一键检查")
     ap.add_argument("bom", help="嘉立创EDA导出的 BOM 文件（.csv/.tsv，自动识别分隔符）")
     ap.add_argument("--stock", help="导入的库存表 CSV（含供应商编号、库存列）")
     ap.add_argument("--smt", help="导入的贴片表 CSV（含供应商编号、贴片列）")
+    ap.add_argument("--preview-fixes", action="store_true",
+                    help="只预览可自动修复的变更清单，不写入任何文件")
+    ap.add_argument("--apply-fixes", metavar="输出文件",
+                    help="把预览中的变更写到指定新文件（原文件不修改）")
     args = ap.parse_args(argv)
 
+    if args.preview_fixes or args.apply_fixes:
+        headers, raw_rows, delim = read_bom_raw(args.bom)
+        fixes = propose_fixes(headers, raw_rows)
+        print(format_fix_preview(fixes))
+        if args.apply_fixes:
+            if args.apply_fixes == args.bom:
+                print("错误：输出文件不能与原 BOM 相同，原文件不会被覆盖", file=sys.stderr)
+                return 2
+            n = apply_fixes(headers, raw_rows, delim, fixes, args.apply_fixes)
+            print(f"已写入 {n} 条变更到 {args.apply_fixes}（原文件未修改；"
+                  "回滚：弃用该副本、继续用原文件即可）")
+        return 0
     rows, _ = sniff_rows(read_text(args.bom))
     if not rows:
         print(f"错误：{args.bom} 未解析出器件行，请确认是嘉立创EDA导出的 BOM", file=sys.stderr)
