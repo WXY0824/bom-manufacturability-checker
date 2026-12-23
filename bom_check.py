@@ -2,7 +2,8 @@
 """BOM 可制造性体检仪 v0.1
 
 解析嘉立创EDA导出的 BOM（扩展名常为 .csv，内容实际多为制表符分隔，
-本工具自动识别制表符/逗号/分号），做下单前可制造性检查，输出分级报告。
+本工具自动识别制表符/逗号/分号），也可直读文件夹格式 .eprj3 工程的
+原理图生成 BOM，做下单前可制造性检查，输出分级报告。
 
 库存与 SMT 可贴性基于用户导入的库存/贴片表比对，不查实时库存，
 不编造数据；未提供导入表时明确提示该项未检查。
@@ -11,7 +12,10 @@
 """
 import argparse
 import csv
+import glob
 import io
+import json
+import os
 import re
 import sys
 from collections import Counter, defaultdict
@@ -326,9 +330,186 @@ def apply_fixes(headers, rows, delim, fixes, out_path):
 
 
 
+# ---- 直读嘉立创EDA工程（文件夹格式 .eprj3）----
+# 已在嘉立创EDA专业版 4.1.128 保存的练习工程上核对过此格式：
+# .eprj3 是工程索引（JSON，profile 里列原理图/图页），器件数据在
+# 同目录 sch/<原理图名>/<图页>.esch2 里。每行一条记录，形如
+# {"type":...}||{...}| ；原理图页里的 COMPONENT 是放置的器件，
+# 其 ATTR 记录带位号/料号等属性，ATTR 的 Device 指向内嵌 DEVICE
+# 定义，DEVICE 的 attributes 里有封装引用与 FootprintName。
+# 其他格式（如未保存、单文件打包）解析不到原理图时会明确报错，
+# 不猜测、不编造器件数据。
+
+def is_project_path(path):
+    return os.path.isdir(path) or path.lower().endswith(".eprj3")
+
+
+def _find_project_file(path):
+    if os.path.isdir(path):
+        found = sorted(glob.glob(os.path.join(path, "*.eprj3")))
+        if not found:
+            raise ValueError(f"{path} 目录里没有 .eprj3 工程文件")
+        if len(found) > 1:
+            raise ValueError(f"{path} 目录里有多个 .eprj3 工程文件，"
+                             "请直接指定要检查的那一个")
+        return found[0]
+    return path
+
+
+def _schematic_files(project_file):
+    base = os.path.dirname(os.path.abspath(project_file))
+    try:
+        with open(project_file, encoding="utf-8") as f:
+            profile = (json.load(f) or {}).get("profile") or {}
+    except (OSError, ValueError) as e:
+        raise ValueError(f"无法解析工程文件 {project_file}：{e}")
+    files = []
+    for sch in (profile.get("schematics") or {}).values():
+        name = (sch or {}).get("name") or ""
+        if name:
+            files += sorted(glob.glob(
+                os.path.join(base, "sch", name, "*.esch2")))
+    if not files:  # 索引与目录对不上时退回扫描 sch 目录
+        files = sorted(glob.glob(os.path.join(base, "sch", "**", "*.esch2"),
+                                 recursive=True))
+    if not files:
+        raise ValueError(
+            "工程目录里找不到原理图文件（sch/**/*.esch2）。"
+            "目前只支持文件夹格式工程；请在嘉立创EDA中打开工程、"
+            "确认已保存后再试，或先导出 BOM 文件再检查")
+    return files
+
+
+def _parse_esch2(path, components, attrs_by_parent, devices, footprints):
+    doc = (None, None)
+    for line in read_text(path).splitlines():
+        parts = line.strip().rstrip("|").split("||")
+        if len(parts) != 2:
+            continue
+        try:
+            head, body = json.loads(parts[0]), json.loads(parts[1])
+        except ValueError:
+            continue
+        rtype = head.get("type")
+        if rtype == "DOCHEAD":
+            doc = (body.get("docType"), body.get("uuid"))
+        elif rtype == "META" and doc[0] == "DEVICE":
+            devices[doc[1]] = {"title": body.get("title") or "",
+                               "attributes": body.get("attributes") or {}}
+        elif rtype == "COMPONENT" and head.get("id"):
+            components.append(head["id"])
+        elif rtype == "ATTR":
+            key, value = body.get("key"), body.get("value")
+            if doc[0] == "FOOTPRINT" and key == "Footprint" and value:
+                footprints[doc[1]] = value
+            elif body.get("parentId") and key:
+                attrs_by_parent[body["parentId"]][key] = value
+
+
+def _footprint_name(attrs, dev_attrs, footprints):
+    fp = attrs.get("Footprint")
+    if fp:
+        return footprints.get(fp, fp)
+    raw = dev_attrs.get("FootprintName")
+    if raw:
+        try:
+            name = (json.loads(raw) or {}).get("name")
+        except ValueError:
+            name = None
+        if name:
+            return name
+    return footprints.get(dev_attrs.get("Footprint") or "", "")
+
+
+def _designator_key(d):
+    m = DESIGNATOR_RE.match(d)
+    return (m.group(1), int(m.group(2))) if m else (d, 0)
+
+
+def load_project_bom(path):
+    """直读文件夹格式 .eprj3 工程，返回与 BOM 文件解析一致的行列表。
+
+    同料号器件按嘉立创EDA导出 BOM 的方式聚合：Quantity 为个数，
+    Designator 为逗号连接的位号。Add into BOM 为 no 的器件和无位号
+    的图框等非器件图元不计入。
+    """
+    project_file = _find_project_file(path)
+    components, devices, footprints = [], {}, {}
+    attrs_by_parent = defaultdict(dict)
+    for esch in _schematic_files(project_file):
+        _parse_esch2(esch, components, attrs_by_parent, devices, footprints)
+
+    grouped = {}
+    for comp_id in components:
+        attrs = attrs_by_parent.get(comp_id) or {}
+        designator = (attrs.get("Designator") or "").strip()
+        if not designator or designator.endswith("?"):
+            continue
+        if str(attrs.get("Add into BOM") or "").strip().lower() in (
+                "no", "false", "0"):
+            continue
+        device = devices.get(attrs.get("Device") or "") or {}
+        dev_attrs = device.get("attributes") or {}
+
+        def val(key):
+            return (attrs.get(key) or dev_attrs.get(key) or "").strip() \
+                if isinstance(attrs.get(key) or dev_attrs.get(key), str) \
+                else ""
+
+        value = val("Value")
+        mfr_part = val("Manufacturer Part")
+        row = {
+            "comment": value or mfr_part or device.get("title") or "",
+            "footprint": _footprint_name(attrs, dev_attrs, footprints),
+            "value": value,
+            "manufacturer part": mfr_part,
+            "manufacturer": val("Manufacturer"),
+            "supplier part": val("Supplier Part"),
+            "supplier": val("Supplier"),
+        }
+        key = tuple(row[k] for k in sorted(row))
+        grouped.setdefault(key, {"row": row, "designators": []})
+        grouped[key]["designators"].append(designator)
+
+    rows = []
+    for item in grouped.values():
+        des = sorted(item["designators"], key=_designator_key)
+        rows.append({"quantity": str(len(des)),
+                     "designator": ",".join(des), **item["row"]})
+    rows.sort(key=lambda r: _designator_key(r["designator"].split(",")[0]))
+    if not rows:
+        raise ValueError("工程原理图里没有解析到计入 BOM 的器件，"
+                         "请确认工程已保存且器件已分配位号")
+    return rows
+
+
+EXPORT_HEADERS = ["No.", "Quantity", "Comment", "Designator", "Footprint",
+                  "Value", "Manufacturer Part", "Manufacturer",
+                  "Supplier Part", "Supplier"]
+
+
+def export_bom(rows, out_path):
+    """把解析出的 BOM 写成嘉立创EDA导出样式（制表符分隔）。"""
+    with open(out_path, "w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh, delimiter="\t")
+        writer.writerow(EXPORT_HEADERS)
+        for n, r in enumerate(rows, start=1):
+            writer.writerow([n, r.get("quantity", ""), r.get("comment", ""),
+                             r.get("designator", ""), r.get("footprint", ""),
+                             r.get("value", ""),
+                             r.get("manufacturer part", ""),
+                             r.get("manufacturer", ""),
+                             r.get("supplier part", ""),
+                             r.get("supplier", "")])
+    return len(rows)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="BOM 可制造性体检仪：下单前一键检查")
-    ap.add_argument("bom", help="嘉立创EDA导出的 BOM 文件（.csv/.tsv，自动识别分隔符）")
+    ap.add_argument("bom", help="嘉立创EDA导出的 BOM 文件（.csv/.tsv，自动识别分隔符），"
+                                "或文件夹格式工程的 .eprj3 文件/工程目录（直读原理图）")
+    ap.add_argument("--export-bom", metavar="输出文件",
+                    help="把解析出的 BOM 写到指定文件（制表符分隔，同嘉立创EDA导出样式）")
     ap.add_argument("--stock", help="导入的库存表 CSV（含供应商编号、库存列）")
     ap.add_argument("--smt", help="导入的贴片表 CSV（含供应商编号、贴片列）")
     ap.add_argument("--preview-fixes", action="store_true",
@@ -343,6 +524,10 @@ def main(argv=None):
     if args.select and not args.apply_fixes:
         print("错误：--select 需与 --apply-fixes 同用；只看清单请用 --preview-fixes",
               file=sys.stderr)
+        return 2
+    if (args.preview_fixes or args.apply_fixes) and is_project_path(args.bom):
+        print("错误：变更预览/写入针对 BOM 文件；工程请先用 --export-bom "
+              "导出 BOM，再对导出的文件预览和勾选", file=sys.stderr)
         return 2
     if args.preview_fixes or args.apply_fixes:
         headers, raw_rows, delim = read_bom_raw(args.bom)
@@ -363,10 +548,23 @@ def main(argv=None):
             print(f"已写入 {n} 条变更到 {args.apply_fixes}（原文件未修改；"
                   "回滚：弃用该副本、继续用原文件即可）")
         return 0
-    rows, _ = sniff_rows(read_text(args.bom))
+    try:
+        if is_project_path(args.bom):
+            rows = load_project_bom(args.bom)
+        else:
+            rows, _ = sniff_rows(read_text(args.bom))
+    except (OSError, ValueError) as e:
+        print(f"错误：{e}", file=sys.stderr)
+        return 2
     if not rows:
         print(f"错误：{args.bom} 未解析出器件行，请确认是嘉立创EDA导出的 BOM", file=sys.stderr)
         return 2
+    if args.export_bom:
+        if os.path.abspath(args.export_bom) == os.path.abspath(args.bom):
+            print("错误：导出文件不能与输入相同，输入不会被覆盖", file=sys.stderr)
+            return 2
+        n = export_bom(rows, args.export_bom)
+        print(f"已导出 BOM {n} 行到 {args.export_bom}")
     stock = load_table(args.stock) if args.stock else None
     smt = load_table(args.smt) if args.smt else None
     issues = check(rows, stock, smt)

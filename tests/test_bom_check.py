@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import sys
@@ -116,6 +117,90 @@ class TestBomCheck(unittest.TestCase):
                 self.assertFalse(os.path.exists(bad))
             # --select 单独使用报错
             self.assertEqual(bc.main([src, "--select", "1"]), 2)
+
+    def _make_project(self, d):
+        # 最小文件夹格式工程：结构与嘉立创EDA专业版 4.1.128 保存的
+        # 工程一致（.eprj3 索引 + sch/<原理图>/<图页>.esch2 记录行）
+        def rec(head, body):
+            return json.dumps(head) + "||" + json.dumps(body) + "|"
+
+        lines = [
+            # 内嵌封装定义与器件定义（Device 的 Footprint 指向封装）
+            rec({"type": "DOCHEAD"}, {"docType": "FOOTPRINT", "uuid": "fp1"}),
+            rec({"type": "ATTR", "id": "a1"},
+                {"key": "Footprint", "value": "R0603", "parentId": ""}),
+            rec({"type": "DOCHEAD"}, {"docType": "DEVICE", "uuid": "dev1"}),
+            rec({"type": "META", "id": "META"},
+                {"title": "RC0603FR-0710KL", "attributes": {
+                    "Footprint": "fp1",
+                    "FootprintName": json.dumps(
+                        {"name": "R0603", "uuid": "fp1"}),
+                    "Manufacturer Part": "RC0603FR-0710KL",
+                    "Manufacturer": "YAGEO", "Supplier Part": "C25804",
+                    "Supplier": "LCSC"}}),
+            rec({"type": "DOCHEAD"}, {"docType": "DEVICE", "uuid": "dev2"}),
+            rec({"type": "META", "id": "META"},
+                {"title": "LED_0603-G", "attributes": {
+                    "FootprintName": json.dumps({"name": "LED_0603"})}}),
+            rec({"type": "DOCHEAD"}, {"docType": "SCH_PAGE", "uuid": "p1"}),
+        ]
+        comps = [  # (id, 位号, Device, 附加属性)
+            ("c1", "R1", "dev1", {"Value": "10k"}),
+            ("c2", "R2", "dev1", {"Value": "10k"}),
+            ("c3", "LED1", "dev2", {}),  # 无供应商编号，应被查出
+            ("c4", "TP1", "dev1", {"Add into BOM": "no"}),  # 不计入 BOM
+            ("c5", "", "dev1", {}),  # 图框等无位号图元，不计入
+        ]
+        for cid, des, dev, extra in comps:
+            lines.append(rec({"type": "COMPONENT", "id": cid},
+                             {"partId": "x.1"}))
+            attrs = {"Designator": des, "Device": dev,
+                     "Add into BOM": "yes", **extra}
+            for k, v in attrs.items():
+                lines.append(rec({"type": "ATTR", "id": cid + k},
+                                 {"key": k, "value": v, "parentId": cid}))
+        sch_dir = os.path.join(d, "sch", "Schematic1")
+        os.makedirs(sch_dir)
+        with open(os.path.join(sch_dir, "P1.esch2"), "w",
+                  encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        proj = os.path.join(d, "demo.eprj3")
+        with open(proj, "w", encoding="utf-8") as f:
+            json.dump({"name": "demo", "format": "folder", "profile": {
+                "schematics": {"s1": {"uuid": "s1", "name": "Schematic1"}}}},
+                f)
+        return proj
+
+    def test_read_project_and_export_bom(self):
+        with tempfile.TemporaryDirectory() as d:
+            proj = self._make_project(d)
+            rows = bc.load_project_bom(proj)
+            # R1/R2 同料号聚合为一行；TP1 与无位号图元不计入
+            self.assertEqual(len(rows), 2)
+            r = next(x for x in rows if x["designator"] == "R1,R2")
+            self.assertEqual((r["quantity"], r["footprint"],
+                              r["supplier part"]), ("2", "R0603", "C25804"))
+            issues = bc.check(rows)
+            self.assertNotIn("阻断", levels(issues))
+            self.assertTrue(any("LED1" in i.where
+                                and "无供应商编号" in i.msg for i in issues))
+            # 目录形式同样可读；导出 BOM 可被本工具重新解析
+            self.assertEqual(len(bc.load_project_bom(d)), 2)
+            out = os.path.join(d, "bom.csv")
+            self.assertEqual(bc.main([proj, "--export-bom", out]), 0)
+            exported, _ = bc.sniff_rows(bc.read_text(out))
+            self.assertEqual(len(exported), 2)
+            # 工程不能直接做变更预览（先导出 BOM）
+            self.assertEqual(bc.main([proj, "--preview-fixes"]), 2)
+
+    def test_project_without_schematic_errors(self):
+        with tempfile.TemporaryDirectory() as d:
+            proj = os.path.join(d, "empty.eprj3")
+            with open(proj, "w", encoding="utf-8") as f:
+                json.dump({"name": "empty", "profile": {}}, f)
+            with self.assertRaises(ValueError):
+                bc.load_project_bom(proj)
+            self.assertEqual(bc.main([proj]), 2)
 
     def test_parse_selection(self):
         self.assertEqual(bc.parse_selection("1,3", 3), [0, 2])
