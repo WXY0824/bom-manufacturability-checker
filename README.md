@@ -31,11 +31,14 @@ python3 bom_check.py 你的BOM.csv
 # 带导入库存表与贴片表比对（CSV，含供应商编号、库存、贴片列）
 python3 bom_check.py 你的BOM.csv --stock stock.csv --smt smt.csv
 
-# 变更预览：只列出可自动修复的变更（目前为数量与位号个数不一致），不写文件
+# 变更预览：只列出可自动修复的变更（数量与位号个数不一致、数量缺失），不写文件
 python3 bom_check.py 你的BOM.csv --preview-fixes
 
 # 确认预览后写出修正副本（原文件不修改，回滚即弃用副本）
 python3 bom_check.py 你的BOM.csv --apply-fixes 修正后BOM.csv
+
+# 只写入勾选的几条变更（编号对应预览清单里的 [n]；越界/重复编号会报错且不写文件）
+python3 bom_check.py 你的BOM.csv --apply-fixes 修正后BOM.csv --select 1,3
 ```
 
 说明：嘉立创EDA导出的 BOM 扩展名常为 `.csv`，内容实际多为制表符分隔，
@@ -45,7 +48,7 @@ python3 bom_check.py 你的BOM.csv --apply-fixes 修正后BOM.csv
 ## 检查项（v0.1）
 
 1. 位号重复（阻断）、位号格式异常（警告）、位号序号空缺（提示）
-2. 数量一致性：Quantity 与位号个数不一致（阻断）
+2. 数量一致性：Quantity 与位号个数不一致（阻断）、数量缺失（警告）
 3. 关键参数缺失：无供应商编号/值/制造商料号（警告）
 4. 封装缺失（阻断）、封装名称异常、同料号封装不一致（警告）
 5. 库存状态：基于导入库存表，缺货/库存不足（阻断）、编号不在表中（警告）
@@ -68,5 +71,5 @@ python3 -m unittest discover -s tests -v
 
 - [x] v0.1 BOM 解析与 6 类检查、分级报告、导入表比对
 - [ ] 通过嘉立创EDA CLI 直接读取 .eprj3 工程并导出 BOM
-- [x] 可自动修复问题先生成变更预览清单，确认后写出修正副本（原文件不动，回滚即弃用副本）；勾选子集与更多可修类型待补
+- [x] 可自动修复问题先生成变更预览清单，可勾选子集（--select）确认后写出修正副本（原文件不动，回滚即弃用副本）；更多可修类型待补
 - [ ] 目标验收表、演示视频

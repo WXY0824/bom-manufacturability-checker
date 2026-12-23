@@ -135,6 +135,10 @@ def check(bom_rows, stock_table=None, smt_table=None):
         except ValueError:
             qty = None
             issues.append(Issue("警告", where, f"数量无法解析：{qty_raw!r}"))
+        if not qty_raw and des:
+            issues.append(Issue("警告", where,
+                                f"数量缺失（位号有 {len(des)} 个）",
+                                "按位号个数补数量，或在原理图中核对后重新导出"))
         if qty is not None and des and qty != len(des):
             issues.append(Issue("阻断", where,
                                 f"数量不一致：Quantity={qty}，但位号有 {len(des)} 个",
@@ -233,10 +237,11 @@ def _header_for(headers, field):
 
 
 def propose_fixes(headers, rows):
-    """生成可自动修复的变更预览（目前仅数量与位号个数不一致）。
+    """生成可自动修复的变更预览（数量与位号个数不一致、数量缺失）。
 
     只生成清单、不写文件；每条含行号、位号、字段、旧值、新值与原因，
-    供用户勾选确认。无法确定正确值的问题（缺封装、缺编号等）不自动修。
+    供用户勾选确认。无法确定正确值的问题（缺封装、缺编号、数量无法
+    解析等）不自动修。
     """
     qty_h = _header_for(headers, "quantity")
     des_h = _header_for(headers, "designator")
@@ -249,17 +254,49 @@ def propose_fixes(headers, rows):
         try:
             qty = int(float(raw)) if raw else None
         except ValueError:
-            qty = None
-        if des and qty is not None and qty != len(des):
-            fixes.append({
-                "row": i,
-                "designator": row.get(des_h) or "",
-                "field": qty_h,
-                "old": raw,
-                "new": str(len(des)),
-                "reason": f"数量不一致：Quantity={qty}，但位号有 {len(des)} 个",
-            })
+            continue  # 数量无法解析时不猜测正确值
+        if not des:
+            continue
+        if qty is None:
+            reason = f"数量缺失，位号有 {len(des)} 个"
+        elif qty != len(des):
+            reason = f"数量不一致：Quantity={qty}，但位号有 {len(des)} 个"
+        else:
+            continue
+        fixes.append({
+            "row": i,
+            "designator": row.get(des_h) or "",
+            "field": qty_h,
+            "old": raw,
+            "new": str(len(des)),
+            "reason": reason,
+        })
     return fixes
+
+
+def parse_selection(text, total):
+    """解析勾选编号（如 "1,3"）为 0 起下标列表；非法输入抛 ValueError。
+
+    编号对应变更预览里的 [n]，从 1 起；重复、越界、非数字均拒绝，
+    避免误勾选导致写入非预期变更。
+    """
+    if text is None or not str(text).strip():
+        raise ValueError("勾选编号为空")
+    picked = []
+    for part in re.split(r"[,，\s]+", str(text).strip()):
+        if not part:
+            continue
+        if not part.isdigit():
+            raise ValueError(f"勾选编号不是数字：{part!r}")
+        n = int(part)
+        if n < 1 or n > total:
+            raise ValueError(f"勾选编号 {n} 超出预览范围（共 {total} 条）")
+        if n - 1 in picked:
+            raise ValueError(f"勾选编号重复：{n}")
+        picked.append(n - 1)
+    if not picked:
+        raise ValueError("勾选编号为空")
+    return picked
 
 
 def format_fix_preview(fixes):
@@ -269,7 +306,8 @@ def format_fix_preview(fixes):
     for n, f in enumerate(fixes, start=1):
         lines.append(f"  [{n}] 第{f['row']}行 {f['designator']}："
                      f"{f['field']} {f['old']} -> {f['new']}（{f['reason']}）")
-    lines.append("确认无误后加 --apply-fixes <输出文件> 写出修正副本；原文件不修改。")
+    lines.append("确认无误后加 --apply-fixes <输出文件> 写出修正副本（全部写入）；"
+                 "只写勾选的几条加 --select 1,3。原文件不修改。")
     return "\n".join(lines)
 
 
@@ -297,8 +335,15 @@ def main(argv=None):
                     help="只预览可自动修复的变更清单，不写入任何文件")
     ap.add_argument("--apply-fixes", metavar="输出文件",
                     help="把预览中的变更写到指定新文件（原文件不修改）")
+    ap.add_argument("--select", metavar="编号",
+                    help="与 --apply-fixes 同用：只写入勾选的预览编号，如 1,3"
+                         "（不加则全部写入）")
     args = ap.parse_args(argv)
 
+    if args.select and not args.apply_fixes:
+        print("错误：--select 需与 --apply-fixes 同用；只看清单请用 --preview-fixes",
+              file=sys.stderr)
+        return 2
     if args.preview_fixes or args.apply_fixes:
         headers, raw_rows, delim = read_bom_raw(args.bom)
         fixes = propose_fixes(headers, raw_rows)
@@ -307,7 +352,14 @@ def main(argv=None):
             if args.apply_fixes == args.bom:
                 print("错误：输出文件不能与原 BOM 相同，原文件不会被覆盖", file=sys.stderr)
                 return 2
-            n = apply_fixes(headers, raw_rows, delim, fixes, args.apply_fixes)
+            chosen = fixes
+            if args.select:
+                try:
+                    chosen = [fixes[i] for i in parse_selection(args.select, len(fixes))]
+                except ValueError as e:
+                    print(f"错误：{e}，未写入任何文件", file=sys.stderr)
+                    return 2
+            n = apply_fixes(headers, raw_rows, delim, chosen, args.apply_fixes)
             print(f"已写入 {n} 条变更到 {args.apply_fixes}（原文件未修改；"
                   "回滚：弃用该副本、继续用原文件即可）")
         return 0
