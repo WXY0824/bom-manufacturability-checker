@@ -74,6 +74,22 @@ def split_designators(s):
     return [d for d in re.split(r"[,;，；\s]+", s.strip()) if d]
 
 
+def messy_designators(raw):
+    """位号格分隔不规范时返回规范化写法（英文逗号连接），否则返回 None。
+
+    手工改过的 BOM 常见中文逗号/分号/空格分隔、连续或尾随逗号，下游
+    贴片导入按英文逗号拆分时会把整格当成一个位号。"R1,R2" 与
+    "R1, R2" 视为规范，不报。只改分隔符，不增删位号，重复位号仍由
+    重复检查阻断，不在这里悄悄去掉。
+    """
+    des = split_designators(raw or "")
+    if not des:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9_\-]+(?:, ?[A-Za-z0-9_\-]+)*", (raw or "").strip()):
+        return None
+    return ",".join(des)
+
+
 class Issue:
     def __init__(self, level, where, msg, fix=""):
         self.level, self.where, self.msg, self.fix = level, where, msg, fix
@@ -132,6 +148,12 @@ def check(bom_rows, stock_table=None, smt_table=None):
             else:
                 by_prefix[m.group(1).upper()].add(int(m.group(2)))
             all_designators.append(d)
+
+        normalized = messy_designators(des_raw)
+        if normalized:
+            issues.append(Issue("警告", where,
+                                f"位号分隔不规范：{des_raw!r}，贴片导入可能拆不开",
+                                f"改为英文逗号分隔：{normalized}（可用 --preview-fixes 预览后写入）"))
 
         # 数量一致性
         try:
@@ -241,40 +263,43 @@ def _header_for(headers, field):
 
 
 def propose_fixes(headers, rows):
-    """生成可自动修复的变更预览（数量与位号个数不一致、数量缺失）。
+    """生成可自动修复的变更预览（数量不一致/缺失、位号分隔不规范）。
 
     只生成清单、不写文件；每条含行号、位号、字段、旧值、新值与原因，
-    供用户勾选确认。无法确定正确值的问题（缺封装、缺编号、数量无法
+    供用户勾选确认。同一行可有多条（如数量与位号分隔各一条），勾选
+    哪条写哪条。无法确定正确值的问题（缺封装、缺编号、数量无法
     解析等）不自动修。
     """
     qty_h = _header_for(headers, "quantity")
     des_h = _header_for(headers, "designator")
     fixes = []
-    if not qty_h or not des_h:
+    if not des_h:
         return fixes
     for i, row in enumerate(rows, start=1):
-        des = split_designators(row.get(des_h) or "")
-        raw = (row.get(qty_h) or "").strip()
-        try:
-            qty = int(float(raw)) if raw else None
-        except ValueError:
-            continue  # 数量无法解析时不猜测正确值
+        des_raw = row.get(des_h) or ""
+        des = split_designators(des_raw)
         if not des:
             continue
-        if qty is None:
-            reason = f"数量缺失，位号有 {len(des)} 个"
-        elif qty != len(des):
-            reason = f"数量不一致：Quantity={qty}，但位号有 {len(des)} 个"
-        else:
-            continue
-        fixes.append({
-            "row": i,
-            "designator": row.get(des_h) or "",
-            "field": qty_h,
-            "old": raw,
-            "new": str(len(des)),
-            "reason": reason,
-        })
+        if qty_h:
+            raw = (row.get(qty_h) or "").strip()
+            try:
+                qty = int(float(raw)) if raw else None
+            except ValueError:
+                qty = "unparsable"  # 数量无法解析时不猜测正确值
+            if qty != "unparsable" and qty != len(des):
+                reason = (f"数量缺失，位号有 {len(des)} 个" if qty is None
+                          else f"数量不一致：Quantity={qty}，但位号有 {len(des)} 个")
+                fixes.append({
+                    "row": i, "designator": des_raw, "field": qty_h,
+                    "old": raw, "new": str(len(des)), "reason": reason,
+                })
+        normalized = messy_designators(des_raw)
+        if normalized:
+            fixes.append({
+                "row": i, "designator": des_raw, "field": des_h,
+                "old": des_raw, "new": normalized,
+                "reason": "位号分隔不规范，改为英文逗号分隔（位号本身不变）",
+            })
     return fixes
 
 
@@ -317,14 +342,16 @@ def format_fix_preview(fixes):
 
 def apply_fixes(headers, rows, delim, fixes, out_path):
     """把已确认的变更写到新文件（原文件不动，回滚即弃用副本）。返回写入条数。"""
-    by_row = {f["row"]: f for f in fixes}
+    by_row = defaultdict(list)
+    for f in fixes:
+        by_row[f["row"]].append(f)
     with open(out_path, "w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=headers, delimiter=delim)
         writer.writeheader()
         for i, row in enumerate(rows, start=1):
             out = {h: (row.get(h) or "") for h in headers}
-            if i in by_row:
-                out[by_row[i]["field"]] = by_row[i]["new"]
+            for f in by_row.get(i, []):
+                out[f["field"]] = f["new"]
             writer.writerow(out)
     return len(fixes)
 
@@ -372,6 +399,9 @@ def _schematic_files(project_file):
     if not files:  # 索引与目录对不上时退回扫描 sch 目录
         files = sorted(glob.glob(os.path.join(base, "sch", "**", "*.esch2"),
                                  recursive=True))
+    # 索引里可能有同名原理图条目（复制板子时出现），指向同一批图页
+    # 文件；去重后再解析，否则每个器件会被重复计入 BOM。
+    files = list(dict.fromkeys(os.path.realpath(f) for f in files))
     if not files:
         raise ValueError(
             "工程目录里找不到原理图文件（sch/**/*.esch2）。"

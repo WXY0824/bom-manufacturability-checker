@@ -118,6 +118,40 @@ class TestBomCheck(unittest.TestCase):
             # --select 单独使用报错
             self.assertEqual(bc.main([src, "--select", "1"]), 2)
 
+    def test_messy_designator_separator_fix(self):
+        # 中文逗号/分号分隔 + 数量不一致：同一行两条可修变更
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "messy.csv")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write("Quantity,Designator,Footprint,Value,Supplier Part\n")
+                f.write('5,"R1，R2; R3",R0603,10k,C25804\n')
+                f.write('2,"C1, C2",C0603,100nF,C1591\n')
+            bom_rows, _ = bc.sniff_rows(bc.read_text(src))
+            msgs = " ".join(i.msg for i in bc.check(bom_rows))
+            self.assertIn("位号分隔不规范", msgs)
+            headers, rows, _ = bc.read_bom_raw(src)
+            fixes = bc.propose_fixes(headers, rows)
+            self.assertEqual([(f["field"], f["old"], f["new"]) for f in fixes],
+                             [("Quantity", "5", "3"),
+                              ("Designator", "R1，R2; R3", "R1,R2,R3")])
+            # 两条都勾选：同一行两个字段都写入，原文件不变
+            out = os.path.join(d, "fixed.csv")
+            self.assertEqual(bc.main([src, "--apply-fixes", out]), 0)
+            _, fixed, _ = bc.read_bom_raw(out)
+            self.assertEqual((fixed[0]["Quantity"], fixed[0]["Designator"]),
+                             ("3", "R1,R2,R3"))
+            fixed_rows, _ = bc.sniff_rows(bc.read_text(out))
+            msgs = " ".join(i.msg for i in bc.check(fixed_rows))
+            self.assertNotIn("位号分隔不规范", msgs)
+            self.assertNotIn("数量不一致", msgs)
+            # 只勾选位号分隔一条：数量保持原样
+            out2 = os.path.join(d, "fixed2.csv")
+            self.assertEqual(
+                bc.main([src, "--apply-fixes", out2, "--select", "2"]), 0)
+            _, fixed2, _ = bc.read_bom_raw(out2)
+            self.assertEqual((fixed2[0]["Quantity"], fixed2[0]["Designator"]),
+                             ("5", "R1,R2,R3"))
+
     def _make_project(self, d):
         # 最小文件夹格式工程：结构与嘉立创EDA专业版 4.1.128 保存的
         # 工程一致（.eprj3 索引 + sch/<原理图>/<图页>.esch2 记录行）
@@ -192,6 +226,23 @@ class TestBomCheck(unittest.TestCase):
             self.assertEqual(len(exported), 2)
             # 工程不能直接做变更预览（先导出 BOM）
             self.assertEqual(bc.main([proj, "--preview-fixes"]), 2)
+
+    def test_project_duplicate_schematic_entry_not_double_counted(self):
+        # 复制板子后索引里会出现同名原理图条目，指向同一批图页文件，
+        # 直读时不能把每个器件重复计入（真实练习工程出现过此情况）
+        with tempfile.TemporaryDirectory() as d:
+            proj = self._make_project(d)
+            with open(proj, encoding="utf-8") as f:
+                data = json.load(f)
+            data["profile"]["schematics"]["s2"] = {
+                "uuid": "s2", "name": "Schematic1"}
+            with open(proj, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            rows = bc.load_project_bom(proj)
+            self.assertEqual(len(rows), 2)
+            r = next(x for x in rows if x["footprint"] == "R0603")
+            self.assertEqual((r["designator"], r["quantity"]),
+                             ("R1,R2", "2"))
 
     def test_project_without_schematic_errors(self):
         with tempfile.TemporaryDirectory() as d:
