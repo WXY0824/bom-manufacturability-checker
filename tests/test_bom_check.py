@@ -73,8 +73,17 @@ class TestBomCheck(unittest.TestCase):
             fixed_rows, _ = bc.sniff_rows(bc.read_text(out))
             msgs = " ".join(i.msg for i in bc.check(fixed_rows))
             self.assertNotIn("数量不一致", msgs)
-            # 输出与原文件相同必须拒绝覆盖
+            # 输出与原文件相同必须拒绝覆盖，换个路径写法或用软链接也不行
             self.assertEqual(bc.main([src, "--apply-fixes", src]), 2)
+            copy = os.path.join(d, "bom.csv")
+            with open(copy, "w", encoding="utf-8") as f:
+                f.write(before)
+            self.assertEqual(
+                bc.main([copy, "--apply-fixes", os.path.join(d, ".", "bom.csv")]), 2)
+            link = os.path.join(d, "link.csv")
+            os.symlink(copy, link)
+            self.assertEqual(bc.main([copy, "--apply-fixes", link]), 2)
+            self.assertEqual(open(copy, encoding="utf-8").read(), before)
         self.assertEqual(open(src, encoding="utf-8").read(), before)
 
     def test_no_fixable_issues(self):

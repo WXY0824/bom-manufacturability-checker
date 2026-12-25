@@ -564,7 +564,7 @@ def main(argv=None):
         fixes = propose_fixes(headers, raw_rows)
         print(format_fix_preview(fixes))
         if args.apply_fixes:
-            if args.apply_fixes == args.bom:
+            if os.path.realpath(args.apply_fixes) == os.path.realpath(args.bom):
                 print("错误：输出文件不能与原 BOM 相同，原文件不会被覆盖", file=sys.stderr)
                 return 2
             chosen = fixes
@@ -590,7 +590,7 @@ def main(argv=None):
         print(f"错误：{args.bom} 未解析出器件行，请确认是嘉立创EDA导出的 BOM", file=sys.stderr)
         return 2
     if args.export_bom:
-        if os.path.abspath(args.export_bom) == os.path.abspath(args.bom):
+        if os.path.realpath(args.export_bom) == os.path.realpath(args.bom):
             print("错误：导出文件不能与输入相同，输入不会被覆盖", file=sys.stderr)
             return 2
         n = export_bom(rows, args.export_bom)
