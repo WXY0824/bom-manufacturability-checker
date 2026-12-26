@@ -636,7 +636,15 @@ def main(argv=None):
               "导出 BOM，再对导出的文件预览和勾选", file=sys.stderr)
         return 2
     if args.preview_fixes or args.apply_fixes:
-        headers, raw_rows, delim = read_bom_raw(args.bom)
+        try:
+            headers, raw_rows, delim = read_bom_raw(args.bom)
+        except OSError as e:
+            print(f"错误：读不到 BOM 文件 {args.bom}：{e}", file=sys.stderr)
+            return 2
+        if not headers or not raw_rows:
+            print(f"错误：{args.bom} 未解析出器件行，请确认是嘉立创EDA导出的 BOM",
+                  file=sys.stderr)
+            return 2
         fixes = propose_fixes(headers, raw_rows)
         print(format_fix_preview(fixes))
         if args.apply_fixes:
@@ -672,14 +680,22 @@ def main(argv=None):
     if not rows:
         print(f"错误：{args.bom} 未解析出器件行，请确认是嘉立创EDA导出的 BOM", file=sys.stderr)
         return 2
+    try:
+        stock = load_table(args.stock) if args.stock else None
+        smt = load_table(args.smt) if args.smt else None
+    except OSError as e:
+        print(f"错误：读不到导入表：{e}", file=sys.stderr)
+        return 2
     if args.export_bom:
         if os.path.realpath(args.export_bom) == os.path.realpath(args.bom):
             print("错误：导出文件不能与输入相同，输入不会被覆盖", file=sys.stderr)
             return 2
-        n = export_bom(rows, args.export_bom)
+        try:
+            n = export_bom(rows, args.export_bom)
+        except OSError as e:
+            print(f"错误：导出 BOM 失败：{e}", file=sys.stderr)
+            return 2
         print(f"已导出 BOM {n} 行到 {args.export_bom}")
-    stock = load_table(args.stock) if args.stock else None
-    smt = load_table(args.smt) if args.smt else None
     issues = check(rows, stock, smt)
     print(report(issues, args.bom, len(rows)))
     return 1 if any(i.level == "阻断" for i in issues) else 0

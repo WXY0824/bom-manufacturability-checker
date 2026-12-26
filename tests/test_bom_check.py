@@ -297,6 +297,25 @@ class TestBomCheck(unittest.TestCase):
                 bc.load_project_bom(proj)
             self.assertEqual(bc.main([proj]), 2)
 
+    def test_missing_input_files_error_cleanly(self):
+        # 路径写错应干净报错退出 2（与「有阻断」的退出码 1 区分），
+        # 不抛 traceback，也不写出任何文件
+        missing = os.path.join(tempfile.gettempdir(), "no-such-bom-xyz.csv")
+        self.assertEqual(bc.main([missing, "--preview-fixes"]), 2)
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "fixed.csv")
+            self.assertEqual(
+                bc.main([missing, "--apply-fixes", out]), 2)
+            self.assertFalse(os.path.exists(out))
+            empty = os.path.join(d, "empty.csv")
+            open(empty, "w").close()
+            self.assertEqual(bc.main([empty, "--preview-fixes"]), 2)
+            normal = os.path.join(EX, "normal.csv")
+            self.assertEqual(
+                bc.main([normal, "--stock", missing]), 2)
+            self.assertEqual(
+                bc.main([normal, "--smt", missing]), 2)
+
     def test_parse_selection(self):
         self.assertEqual(bc.parse_selection("1,3", 3), [0, 2])
         self.assertEqual(bc.parse_selection("2", 3), [1])
