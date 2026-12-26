@@ -340,20 +340,74 @@ def format_fix_preview(fixes):
     return "\n".join(lines)
 
 
+ROLLBACK_SUFFIX = ".rollback.json"
+
+
 def apply_fixes(headers, rows, delim, fixes, out_path):
-    """把已确认的变更写到新文件（原文件不动，回滚即弃用副本）。返回写入条数。"""
+    """把已确认的变更写到新文件（原文件不动）。返回写入条数。
+
+    同时在副本旁写回滚记录 <副本>.rollback.json，保存修改前的完整
+    行数据与本次变更；之后可用 --rollback 还原，即使原文件已被
+    移动或改动也不依赖它。
+    """
     by_row = defaultdict(list)
     for f in fixes:
         by_row[f["row"]].append(f)
     with open(out_path, "w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=headers, delimiter=delim)
+        writer = csv.DictWriter(fh, fieldnames=headers, delimiter=delim,
+                           lineterminator="\n")
         writer.writeheader()
         for i, row in enumerate(rows, start=1):
             out = {h: (row.get(h) or "") for h in headers}
             for f in by_row.get(i, []):
                 out[f["field"]] = f["new"]
             writer.writerow(out)
+    record = {
+        "version": 1,
+        "headers": headers,
+        "delimiter": delim,
+        "original_rows": [{h: (row.get(h) or "") for h in headers}
+                          for row in rows],
+        "applied_fixes": fixes,
+    }
+    with open(out_path + ROLLBACK_SUFFIX, "w", encoding="utf-8") as fh:
+        json.dump(record, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
     return len(fixes)
+
+
+
+def rollback(copy_path, restored_path):
+    """按修正副本旁的回滚记录写出修改前的 BOM。返回还原行数。
+
+    记录缺失或内容对不上时抛 ValueError 且不写输出文件，避免还原出
+    一份似是而非的 BOM。
+    """
+    record_path = copy_path + ROLLBACK_SUFFIX
+    try:
+        with open(record_path, encoding="utf-8") as fh:
+            record = json.load(fh)
+    except FileNotFoundError:
+        raise ValueError(f"找不到回滚记录 {record_path}，无法还原；"
+                         "该副本可能不是用 --apply-fixes 写出的")
+    except (OSError, json.JSONDecodeError) as e:
+        raise ValueError(f"回滚记录 {record_path} 读取失败：{e}")
+    headers = record.get("headers") if isinstance(record, dict) else None
+    delim = record.get("delimiter") if isinstance(record, dict) else None
+    rows = record.get("original_rows") if isinstance(record, dict) else None
+    if (not isinstance(headers, list) or not headers
+            or not all(isinstance(h, str) for h in headers)
+            or delim not in ("\t", ",", ";")
+            or not isinstance(rows, list)
+            or not all(isinstance(r, dict) for r in rows)):
+        raise ValueError(f"回滚记录 {record_path} 内容不完整，无法还原")
+    with open(restored_path, "w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=headers, delimiter=delim,
+                           lineterminator="\n")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({h: (row.get(h) or "") for h in headers})
+    return len(rows)
 
 
 
@@ -549,8 +603,30 @@ def main(argv=None):
     ap.add_argument("--select", metavar="编号",
                     help="与 --apply-fixes 同用：只写入勾选的预览编号，如 1,3"
                          "（不加则全部写入）")
+    ap.add_argument("--rollback", metavar="输出文件",
+                    help="把 --apply-fixes 写出的修正副本按其 .rollback.json "
+                         "记录还原为修改前的 BOM，写到指定文件")
     args = ap.parse_args(argv)
 
+    if args.rollback:
+        if (args.preview_fixes or args.apply_fixes or args.select
+                or args.export_bom or args.stock or args.smt):
+            print("错误：--rollback 单独使用，不能与预览/写入/导出/比对参数同用",
+                  file=sys.stderr)
+            return 2
+        if os.path.realpath(args.rollback) in (
+                os.path.realpath(args.bom),
+                os.path.realpath(args.bom + ROLLBACK_SUFFIX)):
+            print("错误：还原输出不能覆盖修正副本或其回滚记录", file=sys.stderr)
+            return 2
+        try:
+            n = rollback(args.bom, args.rollback)
+        except (OSError, ValueError) as e:
+            print(f"错误：{e}", file=sys.stderr)
+            return 2
+        print(f"已还原 {n} 行到 {args.rollback}（修改前的内容，"
+              "修正副本与回滚记录未改动）")
+        return 0
     if args.select and not args.apply_fixes:
         print("错误：--select 需与 --apply-fixes 同用；只看清单请用 --preview-fixes",
               file=sys.stderr)
@@ -574,9 +650,16 @@ def main(argv=None):
                 except ValueError as e:
                     print(f"错误：{e}，未写入任何文件", file=sys.stderr)
                     return 2
-            n = apply_fixes(headers, raw_rows, delim, chosen, args.apply_fixes)
+            try:
+                n = apply_fixes(headers, raw_rows, delim, chosen,
+                                args.apply_fixes)
+            except OSError as e:
+                print(f"错误：写入修正副本或回滚记录失败：{e}", file=sys.stderr)
+                return 2
             print(f"已写入 {n} 条变更到 {args.apply_fixes}（原文件未修改；"
-                  "回滚：弃用该副本、继续用原文件即可）")
+                  f"回滚记录在 {args.apply_fixes}{ROLLBACK_SUFFIX}，"
+                  "还原：python3 bom_check.py "
+                  f"{args.apply_fixes} --rollback 还原后BOM.csv）")
         return 0
     try:
         if is_project_path(args.bom):

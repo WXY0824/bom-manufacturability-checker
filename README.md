@@ -43,8 +43,13 @@ python3 bom_check.py 你的BOM.csv --stock stock.csv --smt smt.csv
 # 位号用中文逗号/分号/空格分隔），不写文件
 python3 bom_check.py 你的BOM.csv --preview-fixes
 
-# 确认预览后写出修正副本（原文件不修改，回滚即弃用副本）
+# 确认预览后写出修正副本（原文件不修改，副本旁同时生成回滚记录
+# 修正后BOM.csv.rollback.json，保存修改前的完整行数据）
 python3 bom_check.py 你的BOM.csv --apply-fixes 修正后BOM.csv
+
+# 回滚：按回滚记录把修正副本还原为修改前的 BOM（不依赖原文件还在不在；
+# 记录缺失或损坏时报错且不写文件）
+python3 bom_check.py 修正后BOM.csv --rollback 还原后BOM.csv
 
 # 只写入勾选的几条变更（编号对应预览清单里的 [n]；越界/重复编号会报错且不写文件）
 python3 bom_check.py 你的BOM.csv --apply-fixes 修正后BOM.csv --select 1,3
@@ -88,8 +93,9 @@ python3 -m unittest discover -s tests -v
 - [x] v0.1 BOM 解析与 6 类检查、分级报告、导入表比对
 - [x] 直读文件夹格式 .eprj3 工程（原理图）生成并导出 BOM 后检查；
   其他工程格式待核对，解析不到时明确报错
-- [x] 可自动修复问题先生成变更预览清单，可勾选子集（--select）确认后写出修正副本（原文件不动，回滚即弃用副本，
-  同一行多条变更可分别勾选）；可修类型含数量不一致/缺失、位号分隔规范化
+- [x] 可自动修复问题先生成变更预览清单，可勾选子集（--select）确认后写出修正副本（原文件不动，
+  同一行多条变更可分别勾选）；写入时在副本旁留回滚记录，--rollback 可还原为修改前内容；
+  可修类型含数量不一致/缺失、位号分隔规范化
 - [x] 目标验收表（[docs/验收表.md](docs/验收表.md)：立项目标逐项对应实现、
   验证命令与实跑结果，含已知边界）
 - [ ] 演示视频（脚本已备，待录制合成）

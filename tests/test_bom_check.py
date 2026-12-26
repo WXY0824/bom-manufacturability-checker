@@ -127,6 +127,41 @@ class TestBomCheck(unittest.TestCase):
             # --select 单独使用报错
             self.assertEqual(bc.main([src, "--select", "1"]), 2)
 
+    def test_apply_then_rollback_restores_original(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = self._multi_fix_bom(d)
+            before = open(src, encoding="utf-8").read()
+            out = os.path.join(d, "fixed.csv")
+            self.assertEqual(bc.main([src, "--apply-fixes", out]), 0)
+            self.assertTrue(os.path.exists(out + bc.ROLLBACK_SUFFIX))
+            # 原文件删掉也能还原：回滚只依赖记录，不依赖原文件
+            os.remove(src)
+            restored = os.path.join(d, "restored.csv")
+            self.assertEqual(bc.main([out, "--rollback", restored]), 0)
+            _, rows, _ = bc.read_bom_raw(restored)
+            self.assertEqual([r["Quantity"] for r in rows], ["5", ""])
+            self.assertEqual(open(restored, encoding="utf-8").read()
+                             .replace("\r\n", "\n"), before)
+            # 还原输出不能覆盖副本或回滚记录
+            self.assertEqual(bc.main([out, "--rollback", out]), 2)
+            self.assertEqual(
+                bc.main([out, "--rollback", out + bc.ROLLBACK_SUFFIX]), 2)
+
+    def test_rollback_without_record_errors(self):
+        with tempfile.TemporaryDirectory() as d:
+            plain = os.path.join(d, "plain.csv")
+            with open(plain, "w", encoding="utf-8") as f:
+                f.write("Quantity,Designator\n1,R1\n")
+            restored = os.path.join(d, "restored.csv")
+            # 没有回滚记录：报错且不写输出
+            self.assertEqual(bc.main([plain, "--rollback", restored]), 2)
+            self.assertFalse(os.path.exists(restored))
+            # 记录损坏同样报错不写
+            with open(plain + bc.ROLLBACK_SUFFIX, "w", encoding="utf-8") as f:
+                f.write("{不是JSON")
+            self.assertEqual(bc.main([plain, "--rollback", restored]), 2)
+            self.assertFalse(os.path.exists(restored))
+
     def test_messy_designator_separator_fix(self):
         # 中文逗号/分号分隔 + 数量不一致：同一行两条可修变更
         with tempfile.TemporaryDirectory() as d:
