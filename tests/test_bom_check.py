@@ -162,6 +162,32 @@ class TestBomCheck(unittest.TestCase):
             self.assertEqual(bc.main([plain, "--rollback", restored]), 2)
             self.assertFalse(os.path.exists(restored))
 
+    def test_existing_output_refused_without_force(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = self._multi_fix_bom(d)
+            other = os.path.join(d, "stock.csv")
+            with open(other, "w", encoding="utf-8") as f:
+                f.write("keep me\n")
+            # 修正副本、导出、还原三处输出指向已有文件都默认拒绝且不改动
+            self.assertEqual(bc.main([src, "--apply-fixes", other]), 2)
+            self.assertEqual(open(other, encoding="utf-8").read(), "keep me\n")
+            self.assertEqual(bc.main([src, "--export-bom", other]), 2)
+            self.assertEqual(open(other, encoding="utf-8").read(), "keep me\n")
+            out = os.path.join(d, "fixed.csv")
+            self.assertEqual(bc.main([src, "--apply-fixes", out]), 0)
+            self.assertEqual(bc.main([out, "--rollback", other]), 2)
+            self.assertEqual(open(other, encoding="utf-8").read(), "keep me\n")
+            # 回滚记录已存在时也不先写副本再覆盖记录
+            orphan = os.path.join(d, "orphan.csv")
+            with open(orphan + bc.ROLLBACK_SUFFIX, "w", encoding="utf-8") as f:
+                f.write("keep record\n")
+            self.assertEqual(bc.main([src, "--apply-fixes", orphan]), 2)
+            self.assertFalse(os.path.exists(orphan))
+            # 确认覆盖时加 --force 才写
+            self.assertEqual(
+                bc.main([out, "--rollback", other, "--force"]), 0)
+            self.assertNotEqual(open(other, encoding="utf-8").read(), "keep me\n")
+
     def test_messy_designator_separator_fix(self):
         # 中文逗号/分号分隔 + 数量不一致：同一行两条可修变更
         with tempfile.TemporaryDirectory() as d:

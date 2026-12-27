@@ -588,6 +588,17 @@ def export_bom(rows, out_path):
     return len(rows)
 
 
+def _refuse_existing_output(path, force):
+    """输出路径已存在且未加 --force 时返回错误信息，否则返回 None。
+
+    避免把修正副本/导出/还原结果误写到库存表等其他已有文件上。
+    """
+    if os.path.lexists(path) and not force:
+        return (f"错误：输出文件 {path} 已存在，未覆盖；"
+                "换个文件名，或确认要覆盖时加 --force")
+    return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="BOM 可制造性体检仪：下单前一键检查")
     ap.add_argument("bom", help="嘉立创EDA导出的 BOM 文件（.csv/.tsv，自动识别分隔符），"
@@ -606,6 +617,9 @@ def main(argv=None):
     ap.add_argument("--rollback", metavar="输出文件",
                     help="把 --apply-fixes 写出的修正副本按其 .rollback.json "
                          "记录还原为修改前的 BOM，写到指定文件")
+    ap.add_argument("--force", action="store_true",
+                    help="输出文件已存在时仍覆盖（默认拒绝，避免误覆盖其他文件；"
+                         "原文件/修正副本/回滚记录仍不可覆盖）")
     args = ap.parse_args(argv)
 
     if args.rollback:
@@ -618,6 +632,10 @@ def main(argv=None):
                 os.path.realpath(args.bom),
                 os.path.realpath(args.bom + ROLLBACK_SUFFIX)):
             print("错误：还原输出不能覆盖修正副本或其回滚记录", file=sys.stderr)
+            return 2
+        err = _refuse_existing_output(args.rollback, args.force)
+        if err:
+            print(err, file=sys.stderr)
             return 2
         try:
             n = rollback(args.bom, args.rollback)
@@ -651,6 +669,12 @@ def main(argv=None):
             if os.path.realpath(args.apply_fixes) == os.path.realpath(args.bom):
                 print("错误：输出文件不能与原 BOM 相同，原文件不会被覆盖", file=sys.stderr)
                 return 2
+            for target in (args.apply_fixes,
+                           args.apply_fixes + ROLLBACK_SUFFIX):
+                err = _refuse_existing_output(target, args.force)
+                if err:
+                    print(err, file=sys.stderr)
+                    return 2
             chosen = fixes
             if args.select:
                 try:
@@ -689,6 +713,10 @@ def main(argv=None):
     if args.export_bom:
         if os.path.realpath(args.export_bom) == os.path.realpath(args.bom):
             print("错误：导出文件不能与输入相同，输入不会被覆盖", file=sys.stderr)
+            return 2
+        err = _refuse_existing_output(args.export_bom, args.force)
+        if err:
+            print(err, file=sys.stderr)
             return 2
         try:
             n = export_bom(rows, args.export_bom)
