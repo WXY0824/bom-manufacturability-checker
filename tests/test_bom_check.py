@@ -342,6 +342,39 @@ class TestBomCheck(unittest.TestCase):
             self.assertEqual(
                 bc.main([normal, "--smt", missing]), 2)
 
+    def test_stock_need_aggregated_across_rows(self):
+        # 同一编号拆成两行：逐行需求 2 都不超过库存 3，
+        # 汇总需求 4 超过库存，必须阻断且只报一条
+        rows = [
+            {"designator": "R1,R2", "quantity": "2", "footprint": "R0603",
+             "value": "10k", "supplier part": "C1"},
+            {"designator": "R3,R4", "quantity": "2", "footprint": "R0603",
+             "value": "10k", "supplier part": "C1"},
+        ]
+        stock = {"C1": {"stock": 3, "smt": True}}
+        issues = bc.check(rows, stock, stock)
+        blocks = [i for i in issues if i.level == "阻断"]
+        self.assertEqual(len(blocks), 1)
+        self.assertIn("需求 4", blocks[0].msg)
+        # 库存刚好够汇总需求时不报
+        stock["C1"]["stock"] = 4
+        self.assertEqual(bc.check(rows, stock, stock), [])
+
+    def test_fractional_quantity_warned_and_fixable(self):
+        # 数量 2.5 不能截断成 2 静默通过；检查要警告，
+        # 变更预览按位号个数给出整数修正
+        rows = [{"designator": "R1,R2", "quantity": "2.5",
+                 "footprint": "R0603", "value": "10k",
+                 "supplier part": "C1"}]
+        stock = {"C1": {"stock": 10, "smt": True}}
+        issues = bc.check(rows, stock, stock)
+        self.assertTrue(any("数量不是整数" in i.msg for i in issues))
+        headers = ["Quantity", "Designator"]
+        fixes = bc.propose_fixes(
+            headers, [{"Quantity": "2.5", "Designator": "R1,R2"}])
+        self.assertEqual(len(fixes), 1)
+        self.assertEqual((fixes[0]["old"], fixes[0]["new"]), ("2.5", "2"))
+
     def test_parse_selection(self):
         self.assertEqual(bc.parse_selection("1,3", 3), [0, 2])
         self.assertEqual(bc.parse_selection("2", 3), [1])

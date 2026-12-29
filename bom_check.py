@@ -129,6 +129,10 @@ def check(bom_rows, stock_table=None, smt_table=None):
     all_designators = []
     by_prefix = defaultdict(set)
     footprint_by_part = {}
+    need_by_part = {}
+    rows_by_part = {}
+    where_by_part = {}
+    smt_reported = set()
 
     for i, row in enumerate(bom_rows, start=1):
         des_raw = pick(row, "designator")
@@ -156,11 +160,20 @@ def check(bom_rows, stock_table=None, smt_table=None):
                                 f"改为英文逗号分隔：{normalized}（可用 --preview-fixes 预览后写入）"))
 
         # 数量一致性
-        try:
-            qty = int(float(qty_raw)) if qty_raw else None
-        except ValueError:
-            qty = None
-            issues.append(Issue("警告", where, f"数量无法解析：{qty_raw!r}"))
+        qty = None
+        if qty_raw:
+            try:
+                qty_float = float(qty_raw)
+            except ValueError:
+                issues.append(Issue("警告", where, f"数量无法解析：{qty_raw!r}"))
+            else:
+                if qty_float.is_integer():
+                    qty = int(qty_float)
+                else:
+                    # 2.5 这类写法不能截断成 2 静默通过，下单数量必须是整数
+                    issues.append(Issue("警告", where,
+                                        f"数量不是整数：{qty_raw!r}",
+                                        "按位号个数改成整数，或核对后重新导出"))
         if not qty_raw and des:
             issues.append(Issue("警告", where,
                                 f"数量缺失（位号有 {len(des)} 个）",
@@ -190,25 +203,39 @@ def check(bom_rows, stock_table=None, smt_table=None):
                                     f"同一供应商编号 {part} 出现不同封装：{footprint_by_part[part]} / {footprint}"))
             footprint_by_part.setdefault(part, footprint)
 
-        # 库存 / SMT（基于导入表）
-        if stock_table is not None and part:
+        # 库存需求先按编号汇总：同一编号拆成多行时（手工改 BOM 常见），
+        # 逐行比对会漏报总需求超过库存。实际贴片个数以位号个数为准，
+        # 无位号时才用 Quantity。
+        if part:
+            need = len(des) or (qty if qty and qty > 0 else 1)
+            need_by_part[part] = need_by_part.get(part, 0) + need
+            rows_by_part[part] = rows_by_part.get(part, 0) + 1
+            where_by_part.setdefault(part, where)
+        # SMT（基于导入表），同一编号只报一次
+        if smt_table is not None and part and part not in smt_reported:
+            rec = smt_table.get(part)
+            if rec is not None and rec["smt"] is False:
+                smt_reported.add(part)
+                issues.append(Issue("阻断", where, f"{part} 在导入的贴片表中标记为不可贴片",
+                                    "换可贴器件或改为手工焊接"))
+
+    # 库存（基于导入表，按编号汇总需求后比对）
+    if stock_table is not None:
+        for part, need in need_by_part.items():
+            where = where_by_part[part]
             rec = stock_table.get(part)
             if rec is None:
                 issues.append(Issue("警告", where, f"供应商编号 {part} 不在导入的库存表中",
                                     "确认编号是否正确，或更新库存表"))
             elif rec["stock"] is not None:
-                need = qty or len(des) or 1
                 if rec["stock"] <= 0:
                     issues.append(Issue("阻断", where, f"{part} 导入表库存为 0（缺货）",
                                         "换替代料或等补货后再下单"))
                 elif rec["stock"] < need:
                     issues.append(Issue("阻断", where,
-                                        f"{part} 导入表库存 {rec['stock']} < 需求 {need}"))
-        if smt_table is not None and part:
-            rec = smt_table.get(part)
-            if rec is not None and rec["smt"] is False:
-                issues.append(Issue("阻断", where, f"{part} 在导入的贴片表中标记为不可贴片",
-                                    "换可贴器件或改为手工焊接"))
+                                        f"{part} 导入表库存 {rec['stock']} < 需求 {need}"
+                                        + ("（同编号多行已汇总）"
+                                           if rows_by_part[part] > 1 else "")))
 
     # 位号重复
     for d, n in Counter(all_designators).items():
@@ -282,13 +309,21 @@ def propose_fixes(headers, rows):
             continue
         if qty_h:
             raw = (row.get(qty_h) or "").strip()
-            try:
-                qty = int(float(raw)) if raw else None
-            except ValueError:
-                qty = "unparsable"  # 数量无法解析时不猜测正确值
+            qty = None
+            if raw:
+                try:
+                    qty_float = float(raw)
+                except ValueError:
+                    qty = "unparsable"  # 数量无法解析时不猜测正确值
+                else:
+                    qty = int(qty_float) if qty_float.is_integer() else "fractional"
             if qty != "unparsable" and qty != len(des):
-                reason = (f"数量缺失，位号有 {len(des)} 个" if qty is None
-                          else f"数量不一致：Quantity={qty}，但位号有 {len(des)} 个")
+                if qty is None:
+                    reason = f"数量缺失，位号有 {len(des)} 个"
+                elif qty == "fractional":
+                    reason = f"数量不是整数（{raw}），按位号个数改为 {len(des)}"
+                else:
+                    reason = f"数量不一致：Quantity={qty}，但位号有 {len(des)} 个"
                 fixes.append({
                     "row": i, "designator": des_raw, "field": qty_h,
                     "old": raw, "new": str(len(des)), "reason": reason,
