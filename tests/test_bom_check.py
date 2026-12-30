@@ -407,6 +407,21 @@ class TestBomCheck(unittest.TestCase):
         self.assertTrue(any(i.level == "阻断" and "不可贴片" in i.msg
                             for i in issues))
 
+    def test_dual_column_prefers_standard_part(self):
+        # 同时有 Supplier Part 和泛称「编号」列时固定取标准列，
+        # 不能在两个值之间随机变；只有泛称列时仍能识别
+        row = {"designator": "R1", "quantity": "1", "footprint": "R0603",
+               "value": "10k", "supplier part": "C25804", "编号": "999"}
+        for _ in range(10):
+            self.assertEqual(bc.pick(row, "supplier_part"), "C25804")
+        self.assertEqual(
+            bc._header_for(["编号", "Supplier Part"], "supplier_part"),
+            "Supplier Part")
+        only_generic = {"designator": "R1", "quantity": "1",
+                        "footprint": "R0603", "value": "10k", "编号": "C25804"}
+        self.assertEqual(bc.pick(only_generic, "supplier_part"), "C25804")
+        self.assertEqual(bc._header_for(["编号"], "supplier_part"), "编号")
+
     def test_parse_selection(self):
         self.assertEqual(bc.parse_selection("1,3", 3), [0, 2])
         self.assertEqual(bc.parse_selection("2", 3), [1])

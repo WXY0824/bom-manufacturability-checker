@@ -23,14 +23,16 @@ from collections import Counter, defaultdict
 LEVELS = ("阻断", "警告", "提示")
 
 # 列名别名：英文（嘉立创EDA导出）+ 常见中文
+# 别名按优先级排（元组顺序即优先级）：同一文件同时有标准列名和
+# 「编号」「料号」这类泛称列时，固定取标准列，避免每次运行结果不一致。
 ALIASES = {
-    "quantity": {"quantity", "qty", "数量", "用量"},
-    "designator": {"designator", "designators", "位号", "位号/标号", "标号"},
-    "footprint": {"footprint", "封装", "封装名称"},
-    "value": {"value", "值", "参数值"},
-    "comment": {"comment", "注释", "器件名称", "名称", "型号"},
-    "manufacturer_part": {"manufacturer part", "manufacturer_part", "制造商料号", "厂家料号"},
-    "supplier_part": {"supplier part", "supplier_part", "供应商编号", "立创编号", "料号", "编号"},
+    "quantity": ("quantity", "qty", "数量", "用量"),
+    "designator": ("designator", "designators", "位号", "位号/标号", "标号"),
+    "footprint": ("footprint", "封装", "封装名称"),
+    "value": ("value", "值", "参数值"),
+    "comment": ("comment", "注释", "器件名称", "名称", "型号"),
+    "manufacturer_part": ("manufacturer part", "manufacturer_part", "制造商料号", "厂家料号"),
+    "supplier_part": ("supplier part", "supplier_part", "立创编号", "供应商编号", "料号", "编号"),
 }
 
 DESIGNATOR_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
@@ -316,9 +318,11 @@ def read_bom_raw(path):
 
 
 def _header_for(headers, field):
-    for h in headers:
-        if (h or "").strip().lower() in ALIASES[field]:
-            return h
+    # 按别名优先级找列，与 pick() 取值顺序一致，避免预览改错列
+    by_lower = {(h or "").strip().lower(): h for h in headers}
+    for alias in ALIASES[field]:
+        if alias in by_lower:
+            return by_lower[alias]
     return None
 
 
