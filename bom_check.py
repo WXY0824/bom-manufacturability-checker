@@ -108,19 +108,32 @@ def load_table(path):
         if not part:
             continue
         stock = None
+        stock_raw = None
         for k in ("stock", "库存", "库存数量", "数量"):
-            if r.get(k):
-                try:
-                    stock = int(float(r[k].replace(",", "")))
-                except ValueError:
-                    stock = None
+            if k in r:
+                stock_raw = r[k]
+                if stock_raw:
+                    try:
+                        stock = int(float(stock_raw.replace(",", "")))
+                    except ValueError:
+                        stock = None
                 break
+        # 贴片状态只认明确的是/否；"待确认"这类写法是未知，不能当成
+        # 不可贴阻断，也不能当成可贴放行，检查时按未知警告。
         smt = None
+        smt_raw = None
         for k in ("smt", "贴片", "可贴片", "smt可贴", "是否可贴"):
-            if r.get(k):
-                smt = r[k].strip().lower() in ("是", "yes", "y", "true", "1", "可贴", "支持")
+            if k in r:
+                smt_raw = r[k]
+                v = smt_raw.strip().lower()
+                if v in ("是", "yes", "y", "true", "1", "可贴", "支持"):
+                    smt = True
+                elif v in ("否", "no", "n", "false", "0", "不可贴",
+                           "不支持", "手工焊接"):
+                    smt = False
                 break
-        table[part] = {"stock": stock, "smt": smt}
+        table[part] = {"stock": stock, "stock_raw": stock_raw,
+                       "smt": smt, "smt_raw": smt_raw}
     return table
 
 
@@ -214,10 +227,23 @@ def check(bom_rows, stock_table=None, smt_table=None):
         # SMT（基于导入表），同一编号只报一次
         if smt_table is not None and part and part not in smt_reported:
             rec = smt_table.get(part)
-            if rec is not None and rec["smt"] is False:
+            if rec is None:
+                smt_reported.add(part)
+                issues.append(Issue("警告", where,
+                                    f"供应商编号 {part} 不在导入的贴片表中，"
+                                    "SMT可贴性未知",
+                                    "确认编号是否正确，或更新贴片表"))
+            elif rec.get("smt") is False:
                 smt_reported.add(part)
                 issues.append(Issue("阻断", where, f"{part} 在导入的贴片表中标记为不可贴片",
                                     "换可贴器件或改为手工焊接"))
+            elif rec.get("smt") is None:
+                smt_reported.add(part)
+                raw = rec.get("smt_raw")
+                detail = f"（贴片列为 {raw!r}）" if raw else "（贴片列为空）"
+                issues.append(Issue("警告", where,
+                                    f"{part} 在导入表中的贴片状态未知{detail}",
+                                    "在贴片表中明确标记是/否后重新检查"))
 
     # 库存（基于导入表，按编号汇总需求后比对）
     if stock_table is not None:
@@ -227,7 +253,14 @@ def check(bom_rows, stock_table=None, smt_table=None):
             if rec is None:
                 issues.append(Issue("警告", where, f"供应商编号 {part} 不在导入的库存表中",
                                     "确认编号是否正确，或更新库存表"))
-            elif rec["stock"] is not None:
+            elif rec.get("stock") is None:
+                raw = rec.get("stock_raw")
+                detail = f"（库存列为 {raw!r}）" if raw else "（库存列为空）"
+                issues.append(Issue("警告", where,
+                                    f"{part} 在导入表中的库存未知{detail}，"
+                                    "无法判断是否缺货",
+                                    "在库存表中填入库存数量后重新检查"))
+            else:
                 if rec["stock"] <= 0:
                     issues.append(Issue("阻断", where, f"{part} 导入表库存为 0（缺货）",
                                         "换替代料或等补货后再下单"))

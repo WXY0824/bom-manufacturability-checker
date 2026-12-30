@@ -375,6 +375,38 @@ class TestBomCheck(unittest.TestCase):
         self.assertEqual(len(fixes), 1)
         self.assertEqual((fixes[0]["old"], fixes[0]["new"]), ("2.5", "2"))
 
+    def test_unknown_stock_and_smt_not_silent(self):
+        # 导入表里查不到/写不清的状态不能静默放行：
+        # 编号不在贴片表、库存写 abc、贴片写"待确认"都要警告，
+        # 且"待确认"不能被当成不可贴阻断
+        rows = [
+            {"designator": "R1", "quantity": "1", "footprint": "R0603",
+             "value": "10k", "supplier part": "C1"},
+            {"designator": "C1", "quantity": "1", "footprint": "C0603",
+             "value": "100nF", "supplier part": "C2"},
+            {"designator": "U1", "quantity": "1", "footprint": "SOP-8",
+             "value": "NE555", "supplier part": "C3"},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "table.csv")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("Supplier Part,库存,贴片\n"
+                        "C1,abc,是\nC3,100,待确认\n")
+            table = bc.load_table(path)
+        issues = bc.check(rows, table, table)
+        msgs = [i.msg for i in issues]
+        self.assertTrue(any("C1" in m and "库存未知" in m for m in msgs))
+        self.assertTrue(any("C2" in m and "不在导入的贴片表" in m
+                            for m in msgs))
+        self.assertTrue(any("C3" in m and "贴片状态未知" in m
+                            for m in msgs))
+        self.assertFalse(any(i.level == "阻断" for i in issues))
+        # 明确写"否"仍是阻断
+        table["C3"]["smt"] = False
+        issues = bc.check(rows, table, table)
+        self.assertTrue(any(i.level == "阻断" and "不可贴片" in i.msg
+                            for i in issues))
+
     def test_parse_selection(self):
         self.assertEqual(bc.parse_selection("1,3", 3), [0, 2])
         self.assertEqual(bc.parse_selection("2", 3), [1])
