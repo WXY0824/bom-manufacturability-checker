@@ -422,6 +422,26 @@ class TestBomCheck(unittest.TestCase):
         self.assertEqual(bc.pick(only_generic, "supplier_part"), "C25804")
         self.assertEqual(bc._header_for(["编号"], "supplier_part"), "编号")
 
+    def test_preview_apply_reject_ignored_options(self):
+        # 预览/写入不做导入表比对也不导出：带上 --stock/--smt/
+        # --export-bom 不能静默忽略假装成功，应报错退出 2 且不写文件
+        bom = os.path.join(EX, "out-of-stock.csv")
+        stock = os.path.join(EX, "stock.csv")
+        with tempfile.TemporaryDirectory() as d:
+            exported = os.path.join(d, "exported.csv")
+            fixed = os.path.join(d, "fixed.csv")
+            self.assertEqual(
+                bc.main([bom, "--preview-fixes", "--stock", stock]), 2)
+            self.assertEqual(
+                bc.main([bom, "--preview-fixes", "--smt", stock]), 2)
+            self.assertEqual(
+                bc.main([bom, "--apply-fixes", fixed,
+                         "--export-bom", exported]), 2)
+            self.assertFalse(os.path.exists(exported))
+            self.assertFalse(os.path.exists(fixed))
+            # 单独预览仍正常
+            self.assertEqual(bc.main([bom, "--preview-fixes"]), 0)
+
     def test_parse_selection(self):
         self.assertEqual(bc.parse_selection("1,3", 3), [0, 2])
         self.assertEqual(bc.parse_selection("2", 3), [1])

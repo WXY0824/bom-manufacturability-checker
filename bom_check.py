@@ -721,6 +721,14 @@ def main(argv=None):
         print("错误：--select 需与 --apply-fixes 同用；只看清单请用 --preview-fixes",
               file=sys.stderr)
         return 2
+    if (args.preview_fixes or args.apply_fixes) and (
+            args.stock or args.smt or args.export_bom):
+        # 预览/写入分支不做导入表比对也不导出，带上这些参数只会被
+        # 静默忽略，用户容易误以为已经比对/导出过，明确报错分开跑
+        print("错误：--preview-fixes/--apply-fixes 不能与 --stock/--smt/"
+              "--export-bom 同用；先预览确认写入，再单独运行检查或导出",
+              file=sys.stderr)
+        return 2
     if (args.preview_fixes or args.apply_fixes) and is_project_path(args.bom):
         print("错误：变更预览/写入针对 BOM 文件；工程请先用 --export-bom "
               "导出 BOM，再对导出的文件预览和勾选", file=sys.stderr)
