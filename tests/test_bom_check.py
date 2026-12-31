@@ -442,6 +442,34 @@ class TestBomCheck(unittest.TestCase):
             # 单独预览仍正常
             self.assertEqual(bc.main([bom, "--preview-fixes"]), 0)
 
+    def test_duplicate_import_rows_conflict_not_silent(self):
+        # 导入表同一编号重复且库存/贴片状态冲突时，后一行不能静默
+        # 盖掉前一行（缺货被盖成有货）；一致或互补的重复可以合并
+        with tempfile.TemporaryDirectory() as d:
+            conflict = os.path.join(d, "conflict.csv")
+            with open(conflict, "w", encoding="utf-8") as f:
+                f.write("Supplier Part,库存,贴片\nC1,0,是\nC1,100,是\n")
+            with self.assertRaises(ValueError):
+                bc.load_table(conflict)
+            bom = os.path.join(EX, "normal.csv")
+            self.assertEqual(bc.main([bom, "--stock", conflict]), 2)
+
+            smt_conflict = os.path.join(d, "smt.csv")
+            with open(smt_conflict, "w", encoding="utf-8") as f:
+                f.write("Supplier Part,贴片\nC1,否\nC1,是\n")
+            with self.assertRaises(ValueError):
+                bc.load_table(smt_conflict)
+
+            merged = os.path.join(d, "merged.csv")
+            with open(merged, "w", encoding="utf-8") as f:
+                f.write("Supplier Part,库存,贴片\n"
+                         "C1,100,\nC1,,是\nC2,5,否\nC2,5,否\n")
+            table = bc.load_table(merged)
+            self.assertEqual(table["C1"]["stock"], 100)
+            self.assertIs(table["C1"]["smt"], True)
+            self.assertEqual(table["C2"]["stock"], 5)
+            self.assertIs(table["C2"]["smt"], False)
+
     def test_parse_selection(self):
         self.assertEqual(bc.parse_selection("1,3", 3), [0, 2])
         self.assertEqual(bc.parse_selection("2", 3), [1])

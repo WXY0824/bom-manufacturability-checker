@@ -134,8 +134,25 @@ def load_table(path):
                            "不支持", "手工焊接"):
                     smt = False
                 break
-        table[part] = {"stock": stock, "stock_raw": stock_raw,
-                       "smt": smt, "smt_raw": smt_raw}
+        rec = {"stock": stock, "stock_raw": stock_raw,
+               "smt": smt, "smt_raw": smt_raw}
+        if part not in table:
+            table[part] = rec
+            continue
+        # 同一编号在导入表里出现多次：内容一致或互补（一个只写库存、
+        # 一个只写贴片）可以合并；库存/贴片状态互相冲突时不能让后一行
+        # 静默盖掉前一行——缺货可能被盖成有货、不可贴被盖成可贴。
+        old = table[part]
+        for key, raw_key, label in (("stock", "stock_raw", "库存"),
+                                    ("smt", "smt_raw", "贴片状态")):
+            old_raw = (old[raw_key] or "").strip()
+            new_raw = (rec[raw_key] or "").strip()
+            if old_raw and new_raw and old[key] != rec[key]:
+                raise ValueError(
+                    f"导入表 {path} 中编号 {part} 重复出现且{label}冲突"
+                    f"（{old_raw!r} 与 {new_raw!r}），请合并成一行后重新检查")
+            if not old_raw and new_raw:
+                old[key], old[raw_key] = rec[key], rec[raw_key]
     return table
 
 
@@ -789,6 +806,9 @@ def main(argv=None):
         smt = load_table(args.smt) if args.smt else None
     except OSError as e:
         print(f"错误：读不到导入表：{e}", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        print(f"错误：{e}", file=sys.stderr)
         return 2
     if args.export_bom:
         if os.path.realpath(args.export_bom) == os.path.realpath(args.bom):
