@@ -101,9 +101,40 @@ class Issue:
         return s + (f"；建议：{self.fix}" if self.fix else "")
 
 
-def load_table(path):
-    """导入库存/贴片表 -> {供应商编号: {'stock': int|None, 'smt': bool|None}}"""
-    rows, _ = sniff_rows(read_text(path))
+STOCK_KEYS = ("stock", "库存", "库存数量", "数量")
+SMT_KEYS = ("smt", "贴片", "可贴片", "smt可贴", "是否可贴")
+
+
+def load_table(path, require=None):
+    """导入库存/贴片表 -> {供应商编号: {'stock': int|None, 'smt': bool|None}}
+
+    require 为 "stock"/"smt" 时校验对应列存在：传错文件（把贴片表
+    当库存表、传了空表、列名对不上）直接报错，而不是逐个编号报
+    「不在表中」警告，让人误以为已经比对过。
+    """
+    text = read_text(path)
+    rows, delim = sniff_rows(text)
+    first = next((ln for ln in text.splitlines() if ln.strip()), "")
+    headers = {(h or "").strip().lower()
+               for h in next(csv.reader(io.StringIO(first), delimiter=delim), [])}
+    part_keys = ALIASES["supplier_part"] + ("part", "code")
+    if not any(k in headers for k in part_keys):
+        raise ValueError(
+            f"导入表 {path} 未找到供应商编号列"
+            "（Supplier Part/立创编号/供应商编号/编号等），请确认传对了文件")
+    if require == "stock" and not any(k in headers for k in STOCK_KEYS):
+        raise ValueError(
+            f"导入表 {path} 未找到库存列（库存/库存数量/Stock 等），"
+            "--stock 需要带库存数量的表，请确认没有传错文件")
+    if require == "smt" and not any(k in headers for k in SMT_KEYS):
+        raise ValueError(
+            f"导入表 {path} 未找到贴片列（贴片/可贴片/SMT 等），"
+            "--smt 需要带贴片状态的表，请确认没有传错文件")
+    if require is None and not (any(k in headers for k in STOCK_KEYS)
+                                or any(k in headers for k in SMT_KEYS)):
+        raise ValueError(
+            f"导入表 {path} 既没有库存列也没有贴片列，无法用于比对，"
+            "请确认传对了文件")
     table = {}
     for r in rows:
         part = pick(r, "supplier_part") or r.get("part", "") or r.get("code", "")
@@ -111,7 +142,7 @@ def load_table(path):
             continue
         stock = None
         stock_raw = None
-        for k in ("stock", "库存", "库存数量", "数量"):
+        for k in STOCK_KEYS:
             if k in r:
                 stock_raw = r[k]
                 if stock_raw:
@@ -124,7 +155,7 @@ def load_table(path):
         # 不可贴阻断，也不能当成可贴放行，检查时按未知警告。
         smt = None
         smt_raw = None
-        for k in ("smt", "贴片", "可贴片", "smt可贴", "是否可贴"):
+        for k in SMT_KEYS:
             if k in r:
                 smt_raw = r[k]
                 v = smt_raw.strip().lower()
@@ -153,6 +184,10 @@ def load_table(path):
                     f"（{old_raw!r} 与 {new_raw!r}），请合并成一行后重新检查")
             if not old_raw and new_raw:
                 old[key], old[raw_key] = rec[key], rec[raw_key]
+    if not table:
+        raise ValueError(
+            f"导入表 {path} 未解析出任何编号行（只有表头或编号列全为空），"
+            "请确认表里有数据后再检查")
     return table
 
 
@@ -802,8 +837,8 @@ def main(argv=None):
         print(f"错误：{args.bom} 未解析出器件行，请确认是嘉立创EDA导出的 BOM", file=sys.stderr)
         return 2
     try:
-        stock = load_table(args.stock) if args.stock else None
-        smt = load_table(args.smt) if args.smt else None
+        stock = load_table(args.stock, require="stock") if args.stock else None
+        smt = load_table(args.smt, require="smt") if args.smt else None
     except OSError as e:
         print(f"错误：读不到导入表：{e}", file=sys.stderr)
         return 2

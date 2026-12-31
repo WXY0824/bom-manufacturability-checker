@@ -470,6 +470,35 @@ class TestBomCheck(unittest.TestCase):
             self.assertEqual(table["C2"]["stock"], 5)
             self.assertIs(table["C2"]["smt"], False)
 
+    def test_wrong_or_empty_import_table_errors(self):
+        # 传错/传空导入表不能逐个报「不在表中」警告假装比对过：
+        # 缺编号列、--stock 缺库存列、--smt 缺贴片列、只有表头，
+        # 都应报错退出 2，且带 --export-bom 时不写导出文件
+        bom = os.path.join(EX, "normal.csv")
+        cases = [
+            ("no_part.csv", "器件,库存\nR1,100\n", "--stock"),
+            ("smt_only.csv", "Supplier Part,贴片\nC25804,是\n", "--stock"),
+            ("stock_only.csv", "Supplier Part,库存\nC25804,100\n", "--smt"),
+            ("header_only.csv", "Supplier Part,库存,贴片\n", "--stock"),
+            ("blank_part.csv", "Supplier Part,库存\n,100\n", "--stock"),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            for name, content, flag in cases:
+                path = os.path.join(d, name)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(content)
+                self.assertEqual(bc.main([bom, flag, path]), 2, name)
+            exported = os.path.join(d, "exported.csv")
+            wrong = os.path.join(d, "smt_only.csv")
+            self.assertEqual(
+                bc.main([bom, "--stock", wrong,
+                         "--export-bom", exported]), 2)
+            self.assertFalse(os.path.exists(exported))
+            # 列齐全的合并表仍可同时当库存表和贴片表用
+            good = os.path.join(EX, "stock.csv")
+            self.assertEqual(
+                bc.main([bom, "--stock", good, "--smt", good]), 0)
+
     def test_parse_selection(self):
         self.assertEqual(bc.parse_selection("1,3", 3), [0, 2])
         self.assertEqual(bc.parse_selection("2", 3), [1])
