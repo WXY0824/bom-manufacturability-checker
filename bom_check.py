@@ -59,10 +59,29 @@ def sniff_rows(text):
         return [], delim
     rows = []
     for r in reader:
-        if r is None or all(not (v or "").strip() for v in r.values()):
+        _reject_extra_fields(r, reader.line_num)
+        if r is None or all(not (v or "").strip() for v in r.values()
+                            if not isinstance(v, list)):
             continue
-        rows.append({(k or "").strip().lower(): (v or "").strip() for k, v in r.items()})
+        rows.append({(k or "").strip().lower(): (v or "").strip()
+                     for k, v in r.items() if k is not None})
     return rows, delim
+
+
+def _reject_extra_fields(row, line_num):
+    """行列数比表头多且多出的字段非空时报错，不按错位后的列继续查。
+
+    手工改过的 BOM 常见位号格写 R1,R2 却没加引号，逗号分隔下整行
+    列错位：数量列读到 R2、封装列读到数量……按错位数据检查只会
+    给出假结论，预览还会回「没有可自动修复」。行尾多一个分隔符
+    （多出字段全为空）无害，放行。
+    """
+    extra = row.get(None) if isinstance(row, dict) else None
+    if extra and any((v or "").strip() for v in extra):
+        raise ValueError(
+            f"第{line_num}行列数比表头多（多出 {'、'.join(extra)!r}），"
+            "多半是位号等字段里的分隔符没加引号导致整行列错位，"
+            "请给该字段加引号或改用制表符分隔后重新检查")
 
 
 def pick(row, field):
@@ -324,10 +343,26 @@ def check(bom_rows, stock_table=None, smt_table=None):
                                         + ("（同编号多行已汇总）"
                                            if rows_by_part[part] > 1 else "")))
 
-    # 位号重复
-    for d, n in Counter(all_designators).items():
-        if n > 1:
-            issues.append(Issue("阻断", d, f"位号重复出现 {n} 次", "重新编号（Annotate）后导出"))
+    # 位号重复：r1/R1、R01/R1 这类写法不同但指向同一位置的也要算重复，
+    # 只按原文比对会漏检，贴片导入时两个器件会抢同一个位号。
+    by_normalized = defaultdict(list)
+    for d in all_designators:
+        m = DESIGNATOR_RE.match(d)
+        key = (m.group(1).upper(), int(m.group(2))) if m else (d, None)
+        by_normalized[key].append(d)
+    for (prefix, num), originals in by_normalized.items():
+        if len(originals) <= 1:
+            continue
+        variants = sorted(set(originals))
+        if len(variants) == 1:
+            issues.append(Issue("阻断", variants[0],
+                                f"位号重复出现 {len(originals)} 次",
+                                "重新编号（Annotate）后导出"))
+        else:
+            issues.append(Issue("阻断", "、".join(variants),
+                                f"位号写法不同但指向同一位置（{'、'.join(variants)}"
+                                f" 共 {len(originals)} 次），贴片导入会冲突",
+                                "统一位号写法并重新编号（Annotate）后导出"))
     # 位号序号遗漏（如 R1、R3 缺 R2）
     for prefix, nums in sorted(by_prefix.items()):
         missing = [n for n in range(1, max(nums) + 1) if n not in nums]
@@ -364,8 +399,12 @@ def read_bom_raw(path):
     delim = max(("\t", ",", ";"), key=first.count)
     reader = csv.DictReader(io.StringIO(text), delimiter=delim)
     headers = reader.fieldnames or []
-    rows = [r for r in reader
-            if r and any((v or "").strip() for v in r.values())]
+    rows = []
+    for r in reader:
+        _reject_extra_fields(r, reader.line_num)
+        if r and any((v or "").strip() for v in r.values()
+                     if not isinstance(v, list)):
+            rows.append(r)
     return headers, rows, delim
 
 
@@ -791,8 +830,18 @@ def main(argv=None):
         except OSError as e:
             print(f"错误：读不到 BOM 文件 {args.bom}：{e}", file=sys.stderr)
             return 2
+        except ValueError as e:
+            print(f"错误：{args.bom} {e}", file=sys.stderr)
+            return 2
         if not headers or not raw_rows:
             print(f"错误：{args.bom} 未解析出器件行，请确认是嘉立创EDA导出的 BOM",
+                  file=sys.stderr)
+            return 2
+        if _header_for(headers, "designator") is None:
+            # 没有位号列多半是把库存表等其他文件误传成 BOM：不能回
+            # 「没有可自动修复」装作查过，明确报错且不写任何文件
+            print(f"错误：{args.bom} 未找到位号列（Designator/位号等），"
+                  "请确认传的是嘉立创EDA导出的 BOM，不是库存表等其他文件",
                   file=sys.stderr)
             return 2
         fixes = propose_fixes(headers, raw_rows)
@@ -835,6 +884,15 @@ def main(argv=None):
         return 2
     if not rows:
         print(f"错误：{args.bom} 未解析出器件行，请确认是嘉立创EDA导出的 BOM", file=sys.stderr)
+        return 2
+    if not is_project_path(args.bom) and not any(
+            alias in rows[0] for alias in ALIASES["designator"]):
+        # 没有位号列多半是把库存表等其他文件误传成 BOM：逐行报
+        # 「位号缺失/封装缺失」只会刷一屏假阻断，明确报错退出 2，
+        # 带 --export-bom 时也不写导出文件
+        print(f"错误：{args.bom} 未找到位号列（Designator/位号等），"
+              "请确认传的是嘉立创EDA导出的 BOM，不是库存表等其他文件",
+              file=sys.stderr)
         return 2
     try:
         stock = load_table(args.stock, require="stock") if args.stock else None

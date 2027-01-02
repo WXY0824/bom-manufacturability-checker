@@ -499,6 +499,78 @@ class TestBomCheck(unittest.TestCase):
             self.assertEqual(
                 bc.main([bom, "--stock", good, "--smt", good]), 0)
 
+    def test_designator_case_and_leading_zero_variants_are_duplicates(self):
+        # r1/R1、R02/R2 写法不同但指向同一位置，只按原文比对会漏检
+        rows, _ = bc.sniff_rows(
+            "Designator,Quantity,Footprint,Supplier Part,Value,Manufacturer Part\n"
+            "r1,1,R0805,C1,10k,RC1\n"
+            "R1,1,R0805,C2,10k,RC2\n"
+            "R02,1,R0805,C3,10k,RC3\n"
+            "R2,1,R0805,C4,10k,RC4\n")
+        issues = bc.check(rows)
+        dup = [i for i in issues if i.level == "阻断" and "同一位置" in i.msg]
+        self.assertEqual(len(dup), 2)
+        self.assertTrue(any("r1" in i.where and "R1" in i.where for i in dup))
+        self.assertTrue(any("R02" in i.where and "R2" in i.where for i in dup))
+
+    def test_wrong_file_as_bom_errors(self):
+        # 把库存表误传成 BOM（没有位号列）不能刷一屏假阻断，
+        # 预览也不能回「没有可自动修复」装作查过：都应报错退出 2，
+        # 且不写修正副本/导出文件；有位号列但值为空仍是逐行阻断
+        stock = os.path.join(EX, "stock.csv")
+        with tempfile.TemporaryDirectory() as d:
+            fixed = os.path.join(d, "fixed.csv")
+            exported = os.path.join(d, "exported.csv")
+            self.assertEqual(bc.main([stock]), 2)
+            self.assertEqual(bc.main([stock, "--preview-fixes"]), 2)
+            self.assertEqual(
+                bc.main([stock, "--apply-fixes", fixed]), 2)
+            self.assertEqual(
+                bc.main([stock, "--export-bom", exported]), 2)
+            self.assertFalse(os.path.exists(fixed))
+            self.assertFalse(os.path.exists(exported))
+
+            blank_des = os.path.join(d, "blank.csv")
+            with open(blank_des, "w", encoding="utf-8") as f:
+                f.write("Designator,Quantity,Footprint,Supplier Part\n"
+                        ",1,R0805,C1\n")
+            self.assertEqual(bc.main([blank_des]), 1)
+            cn = os.path.join(d, "cn.csv")
+            with open(cn, "w", encoding="utf-8") as f:
+                f.write("位号,数量,封装,供应商编号,值\n"
+                        "R1,1,R0805,C1,10k\n")
+            self.assertEqual(bc.main([cn]), 0)
+
+    def test_row_with_extra_columns_errors_cleanly(self):
+        # 位号格写 R1,R2 没加引号时整行列错位：不能崩溃、不能按错位
+        # 数据检查、预览也不能回「没有可自动修复」；检查/预览/写入/
+        # 导出/导入表都应报错退出 2 且不写文件。行尾多一个分隔符
+        # （多出字段为空）无害，照常检查。
+        with tempfile.TemporaryDirectory() as d:
+            bad = os.path.join(d, "bad.csv")
+            with open(bad, "w", encoding="utf-8") as f:
+                f.write("Designator,Quantity,Footprint,Supplier Part,Value\n"
+                         "R1,R2,2,R0805,C1,10k\n")
+            fixed = os.path.join(d, "fixed.csv")
+            exported = os.path.join(d, "exported.csv")
+            self.assertEqual(bc.main([bad]), 2)
+            self.assertEqual(bc.main([bad, "--preview-fixes"]), 2)
+            self.assertEqual(bc.main([bad, "--apply-fixes", fixed]), 2)
+            self.assertEqual(bc.main([bad, "--export-bom", exported]), 2)
+            self.assertFalse(os.path.exists(fixed))
+            self.assertFalse(os.path.exists(exported))
+
+            good = os.path.join(d, "good.csv")
+            with open(good, "w", encoding="utf-8") as f:
+                f.write("Designator,Quantity,Footprint,Supplier Part,Value\n"
+                         "R1,1,R0805,C1,10k,\n")
+            self.assertEqual(bc.main([good]), 0)
+
+            bad_stock = os.path.join(d, "bad_stock.csv")
+            with open(bad_stock, "w", encoding="utf-8") as f:
+                f.write("Supplier Part,Stock\nC1,100,多余列\n")
+            self.assertEqual(bc.main([good, "--stock", bad_stock]), 2)
+
     def test_parse_selection(self):
         self.assertEqual(bc.parse_selection("1,3", 3), [0, 2])
         self.assertEqual(bc.parse_selection("2", 3), [1])
